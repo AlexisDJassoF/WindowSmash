@@ -313,8 +313,7 @@ a preview split corner to corner (the game's portrait and the mod's), what it ch
 | Left / Right | D-pad | The preview's other colors, when the mod has several |
 | Esc, right click | B | Back to the grid |
 
-Everything applies at the next **Play**. `SSBU_MENU_MODS=list ./run.sh` shows the plain list of
-mods of earlier builds instead of the grid.
+Everything applies at the next **Play**.
 
 ### Colors
 

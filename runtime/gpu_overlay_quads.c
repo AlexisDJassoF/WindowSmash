@@ -1071,44 +1071,6 @@ static void mod_card(float x, float y, float w, float h, int sel, const char *v)
     text_ex(nx, mid + 3, 0.8f, 0, M_DIM, M_DIM, 0, fit(sub, (right - nx) / 0.8f, cut, sizeof cut));
 }
 
-/* The colors' row: "Fighter|MMo.W...|moving" - a box per color, the mod's green, another mod's grey,
- * both orange */
-static float mod_slots(float x, float y, float w, const char *field) {
-    char buf[96];
-    snprintf(buf, sizeof buf, "%s", field);
-    char *row = strchr(buf, '|');
-    if (!row) return y;
-    *row++ = 0;
-    char *mv = strchr(row, '|');
-    int moving = 0;
-    if (mv) { *mv++ = 0; moving = atoi(mv); }
-    char head[128];
-    snprintf(head, sizeof head, "%s's colors", buf);
-    text_ex(x, y, 0.8f, 0, M_DIM, M_DIM, 0, head);
-    y += CELL_H * 0.8f + 8;
-    float gap = 8, bw = (w - gap * 7) / 8, bh = bw < 56 ? bw : 56;
-    if (bw > 64) bw = 64;
-    float total = bw * 8 + gap * 7, x0 = x + (w - total) / 2;
-    for (int c = 0; c < 8 && row[c]; c++) {
-        float bx = x0 + c * (bw + gap);
-        char k = row[c], num[4];
-        unsigned edge = RGBA(70, 74, 82, 255), fill = RGBA(26, 27, 31, 255), tc = M_DIM;
-        if (k == 'M') { edge = moving ? RGBA(110, 190, 255, 255) : M_GREEN; fill = moving ? RGBA(24, 50, 80, 255) : RGBA(36, 80, 32, 255); tc = RGBA(255, 255, 255, 255); }
-        else if (k == 'o') { edge = RGBA(120, 124, 134, 255); fill = RGBA(52, 55, 62, 255); tc = M_TEXT; }
-        else if (k == 'W') { edge = RGBA(255, 180, 60, 255); fill = RGBA(80, 56, 20, 255); tc = RGBA(255, 226, 170, 255); }
-        rbox_edge(bx, y, bw, bh, 6, k == 'M' || k == 'W' ? 2 : 1, edge, fill);
-        snprintf(num, sizeof num, "%d", c + 1);
-        text_ex(bx + (bw - text_w(num, 1, 0)) / 2, y + (bh - CELL_H) / 2, 1, 0, tc, tc, 0, num);
-        if (k == 'o') disc(bx + bw - 9, y + 9, 3.5f, RGBA(170, 174, 182, 255));
-    }
-    if (moving) {
-        float mid = y + bh / 2;
-        text_ex(x0 - 22, mid - CELL_H / 2.0f, 1, 0, RGBA(110, 190, 255, 255), RGBA(110, 190, 255, 255), 0, "<");
-        text_ex(x0 + total + 10, mid - CELL_H / 2.0f, 1, 0, RGBA(110, 190, 255, 255), RGBA(110, 190, 255, 255), 0, ">");
-    }
-    return y + bh + 10;
-}
-
 /* The preview (mod_menu.c's preview_field: "<game's key>|<mod's key>|<note>|<caption>") in a w x h box
  * at (x, y): split along the diagonal from the bottom left to the top right - above it the game's
  * portrait, below it the mod's (the game's again with the note when the mod has none) - and the
@@ -1155,11 +1117,11 @@ int overlay_menu_colors(float r[32]) { memcpy(r, color_rects, sizeof color_rects
 static void mod_detail(float x, float y, float w, float h, const char *fields) {
     char buf[4096], cut[200];
     snprintf(buf, sizeof buf, "%s", fields);
-    char *f[10] = {0};
+    char *f[9] = {0};
     char *p = buf;
-    for (int i = 0; i < 10 && p; i++) {   /* (the last field, the actions' hints, keeps its own '\t's) */
+    for (int i = 0; i < 9 && p; i++) {   /* (the last field, the actions' hints, keeps its own '\t's) */
         f[i] = p;
-        if (i == 9) break;
+        if (i == 8) break;
         p = strchr(p, '\t');
         if (p) *p++ = 0;
     }
@@ -1184,8 +1146,8 @@ static void mod_detail(float x, float y, float w, float h, const char *fields) {
     /* the actions' hints at the bottom: on two lines when they do not fit on one (split at the middle hint) */
     char acts[2][400] = {"", ""};
     int lines = 0;
-    if (f[9] && *f[9]) {
-        snprintf(acts[0], sizeof acts[0], "%s", f[9]);
+    if (f[8] && *f[8]) {
+        snprintf(acts[0], sizeof acts[0], "%s", f[8]);
         lines = 1;
         if (hints(0, 0, acts[0], 0, NULL) > w - 24) {
             int tabs = 0;
@@ -1196,7 +1158,7 @@ static void mod_detail(float x, float y, float w, float h, const char *fields) {
         }
     }
     float bottom = y + h - 16 - lines * (CELL_H + 8);
-    if (f[8] && *f[8] && bottom - cy > 300) cy = mod_preview(ix, cy, iw, fminf(230, (bottom - cy) * 0.42f), f[8]);
+    if (f[7] && *f[7] && bottom - cy > 300) cy = mod_preview(ix, cy, iw, fminf(230, (bottom - cy) * 0.42f), f[7]);
     /* the description, a few lines */
     if (f[2] && *f[2]) {
         const char *ls[5];
@@ -1221,8 +1183,6 @@ static void mod_detail(float x, float y, float w, float h, const char *fields) {
         text_ex(ix + 26, cy, 0.8f, 0, c, c, 0, fit(t, (iw - 26) / 0.8f, cut, sizeof cut));
         cy += CELL_H * 0.8f + 10;
     }
-    /* the colors' row */
-    if (f[7] && *f[7] && cy + 120 < bottom) cy = mod_slots(ix, cy + 6, iw, f[7]);
     /* the notes */
     for (char *note = f[6], *next; note && *note && cy + CELL_H * 0.8f < bottom; note = next) {
         next = strchr(note, '|');

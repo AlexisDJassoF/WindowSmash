@@ -9,7 +9,7 @@
  * whether to delete it - Cancel chosen when the question opens -, the right trigger (M) moves it to
  * another color of its fighter (left/right, A places it there, B cancels), the left trigger (S)
  * shares it in the rooms hosted here or not (netplay-mod-sync); and Y (F) opens the folder on both.
- * Changes apply at the next Play. SSBU_MENU_MODS=list: the list of every mod instead of the grid.
+ * Changes apply at the next Play.
  *
  * The model has no window (tests/test_mod_menu.py drives it); gpu_menu.c feeds it the menu's events
  * and the stick, and draws the rows it describes. */
@@ -41,7 +41,6 @@ typedef struct RosterSum {
 
 typedef struct ModMenu {
     ModList *l;
-    int list;                 /* SSBU_MENU_MODS=list: every mod in one page, no grid */
     int level;                /* 0 the grid, 1 a tile's page */
     int tile;                 /* the tile selected (the grid) or open (its page) */
     float cur_x, cur_y;       /* the cursor, in tiles (0, 0 the first one's corner) */
@@ -70,7 +69,7 @@ void mod_menu_reload(ModMenu *m);   /* the folder read again, the same mod selec
 /* MENU_UP/DOWN/LEFT/RIGHT/ACCEPT/BACK/DELETE/FOLDER/MOVE/SHARE, or MENU_CHAR c (f, m, s): a MOD_EV_* */
 int mod_menu_event(ModMenu *m, int event, int c);
 
-/* The grid (level 0, not SSBU_MENU_MODS=list): the stick, as controllers.ini's dead zone (percent,
+/* The grid (level 0): the stick, as controllers.ini's dead zone (percent,
  * CURSOR_MIN_DEADZONE at least) leaves SDL's x, y (y down), into ax, ay in [-1, 1]; the cursor moved
  * by it for dt seconds, the tile under it selected; the mouse over a tile (it selects it, the cursor
  * hidden until the stick or the D-pad); a click on one (its page opened: a MOD_EV_*); the columns

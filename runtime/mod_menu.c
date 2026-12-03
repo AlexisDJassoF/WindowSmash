@@ -36,7 +36,7 @@ static void read_hosts(ModMenu *m) {   /* the hosts whose room mods are kept */
 }
 
 static int items(const ModMenu *m) { return m->l->n + m->nhosts; }   /* (what can be selected: the mods, then the hosts) */
-static int on_page(const ModMenu *m) { return m->list || m->level == 1; }   /* (a page of cards, not the grid) */
+static int on_page(const ModMenu *m) { return m->level == 1; }   /* (a page of cards, not the grid) */
 static const HostSummary *host_of(const ModMenu *m) {
     return on_page(m) && !m->on_button && m->sel >= m->l->n && m->sel < items(m) ? &m->hosts[m->sel - m->l->n] : NULL;
 }
@@ -94,9 +94,9 @@ static void regroup(ModMenu *m) {
     }
     m->npage = m->pmods = 0;
     for (int i = 0; i < l->n; i++)
-        if (m->list || m->tile_of[i] == m->tile) m->page[m->npage++] = i;
+        if (m->tile_of[i] == m->tile) m->page[m->npage++] = i;
     m->pmods = m->npage;
-    if (m->list || m->tile == ROSTER_OTHER)
+    if (m->tile == ROSTER_OTHER)
         for (int k = 0; k < m->nhosts; k++) m->page[m->npage++] = l->n + k;
 }
 
@@ -109,20 +109,12 @@ static void center(ModMenu *m) {   /* the cursor on the selected tile's centre *
 void mod_menu_init(ModMenu *m, ModList *l) {
     memset(m, 0, sizeof *m);
     m->l = l;
-    const char *mode = getenv("SSBU_MENU_MODS");
-    m->list = mode && !strcmp(mode, "list");
     m->cols = 12;
     read_hosts(m);
     regroup(m);
-    if (m->list) {
-        m->level = 1;
-        m->sel = items(m) ? 0 : -1;
-        m->on_button = !items(m);
-    } else {
-        m->sel = -1;
-        m->cursor_shown = 1;
-        center(m);
-    }
+    m->sel = -1;
+    m->cursor_shown = 1;
+    center(m);
 }
 
 /* The selection after the folder was read: the mod called key, else the page's item at pos */
@@ -286,7 +278,7 @@ void mod_menu_recovery(ModMenu *m, const Recovery *r, const char *dir) {
     m->dialog = 2;
     m->dialog_sel = 0;
     if (r->safe && !r->failed) m->dialog_sel = m->nrec_opts - 2;   /* (the safe mode: without mods) */
-    if (i >= 0 && !m->list) {   /* (the grid on the suspect's tile) */
+    if (i >= 0) {   /* (the grid on the suspect's tile) */
         m->tile = m->tile_of[i];
         center(m);
     }
@@ -511,7 +503,6 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
         m->note[0] = 0;
         break;
     case MENU_BACK:
-        if (m->list) return MOD_EV_BACK;
         m->preview = 0;
         m->level = 0;   /* (the grid, the cursor on the tile it came from) */
         m->on_button = 0;
@@ -525,7 +516,7 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
 }
 
 /* The page's card at row (past the colors' row), as an item; -1 none (the note) */
-static int colors_rows(const ModMenu *m) { return m->list || m->tile == ROSTER_OTHER ? 0 : 1; }
+static int colors_rows(const ModMenu *m) { return m->tile == ROSTER_OTHER ? 0 : 1; }
 static int card_item(const ModMenu *m, int row) {
     row -= colors_rows(m);
     int base = m->pmods ? m->pmods : 1;   /* (the hosts' cards after the mods', or after the note when there are none) */
@@ -643,7 +634,7 @@ static void host_detail(const ModMenu *m, const char *const keys[6], char *v, un
     if (m->in_use == h->host_id) snprintf(use, sizeof use, "In use this start (%s)", m->in_use_mode == ROOM_OVERLAY ? "overlay: your own skins win" : "mirror");
     else snprintf(use, sizeof use, "Used when you join %s's room, in place of yours (or under your skins)", name);
     snprintf(v, n, "\22%s's room mods\t%c\tKept from the rooms of %s you joined: used again there, and only what changes is downloaded. "
-                   "Your own mods are left as they are.\t%s\t%s\t%s\t-Forgotten %d days after you last join that room\t\t\t%s=Delete",
+                   "Your own mods are left as they are.\t%s\t%s\t%s\t-Forgotten %d days after you last join that room\t\t%s=Delete",
              name, h->active ? 'E' : 'D', name, when, change, use, HOST_DAYS, keys[1]);
 }
 
@@ -724,21 +715,20 @@ static void preview_field(const ModMenu *m, const ModInfo *x, char *out, unsigne
 
 /* The detail: '\22', then fields with '\t' between them - the name; E or D; the description; author
  * and version; what it changes; visual or not; notes ('|' between them, '!' first a warning); the
- * colors' row (the fighter's name '|' eight letters: M the mod, o another mod, W both, . none '|' 1
- * while moving; SSBU_MENU_MODS=list alone); the preview (preview_field); the actions' hints */
+ * preview (preview_field); the actions' hints */
 static void detail(const ModMenu *m, const char *const keys[6], char *v, unsigned n) {
     const ModInfo *x = m->sel >= 0 && m->sel < m->l->n ? &m->l->mods[m->sel] : NULL;
     if (!x) {
         char none[80] = "No mods yet";
-        if (!m->list && m->tile != ROSTER_OTHER) snprintf(none, sizeof none, "No %s mods yet", mod_roster_name(m->tile));
-        snprintf(v, n, "\22%s\tD\t%s\t\t\t\t\t\t\t%s=Open the mods folder", m->l->off ? "Mods are off" : none,
+        if (m->tile != ROSTER_OTHER) snprintf(none, sizeof none, "No %s mods yet", mod_roster_name(m->tile));
+        snprintf(v, n, "\22%s\tD\t%s\t\t\t\t\t\t%s=Open the mods folder", m->l->off ? "Mods are off" : none,
                  m->l->off ? "SSBU_MODS=0: the mods folder is not read." :
                              "Put each mod in a folder of its own inside the mods folder, as for ARCropolis "
                              "(fighter/..., ui/...). A folder whose name starts with a dot is disabled.",
                  keys[3]);
         return;
     }
-    char name[96], desc[256], meta[200], what[96], change[240], notes[600], slots[96], acts[200], colors[64];
+    char name[96], desc[256], meta[200], what[96], change[240], notes[600], acts[200], colors[64];
     mod_ascii(x->name, name, sizeof name);
     mod_ascii(x->description, desc, sizeof desc);
     char a[96], ver[32];
@@ -777,33 +767,13 @@ static void detail(const ModMenu *m, const char *const keys[6], char *v, unsigne
         if (occ >= 0) { mod_ascii(m->l->mods[occ].name, other, sizeof other); NOTE("-%s is there: it takes this one's place", other); }
     }
 #undef NOTE
-    slots[0] = 0;   /* (a tile's page: its colors' row instead, above the cards) */
-    if (m->list && x->fighter[0] && x->colors && x->fighters == 1) {
-        char row[MOD_COLORS + 1];
-        unsigned mine = 0, others = 0;
-        for (int c = 0; c < MOD_COLORS; c++)
-            if (x->colors & 1u << c) {
-                int to = mod_color_to(x, c) + (m->moving ? m->delta : 0);
-                if (to >= 0 && to < MOD_COLORS) mine |= 1u << to;
-            }
-        for (int k = 0; k < m->l->n; k++) {
-            const ModInfo *y = &m->l->mods[k];
-            if (k == m->sel || !y->enabled || y->fighters != 1 || strcmp(y->fighter, x->fighter)) continue;
-            for (int c = 0; c < MOD_COLORS; c++)
-                if (y->colors & 1u << c) others |= 1u << mod_color_to(y, c);
-        }
-        for (int c = 0; c < MOD_COLORS; c++)
-            row[c] = mine & others & 1u << c ? 'W' : mine & 1u << c ? 'M' : others & 1u << c ? 'o' : '.';
-        row[MOD_COLORS] = 0;
-        snprintf(slots, sizeof slots, "%s|%s|%d", mod_fighter_name(x->fighter), row, m->moving);
-    }
     if (m->moving) snprintf(acts, sizeof acts, "%s=place it here\t%s=cancel", keys[0], keys[4]);
     else snprintf(acts, sizeof acts, "%s=%s\t%s=Move\t%s=%s\t%s=Delete", keys[0], x->enabled ? "Disable" : "Enable", keys[2], keys[5],
                   x->no_share ? "Share" : "Don't share", keys[1]);
     char preview[1400];
     preview_field(m, x, preview, sizeof preview);
-    snprintf(v, n, "\22%s\t%c\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s", name, x->enabled ? 'E' : 'D', desc, meta, change,
-             x->gameplay ? "!It changes more than looks: it can desync online play" : "Visual only", notes, slots, preview, acts);
+    snprintf(v, n, "\22%s\t%c\t%s\t%s\t%s\t%s\t%s\t%s\t%s", name, x->enabled ? 'E' : 'D', desc, meta, change,
+             x->gameplay ? "!It changes more than looks: it can desync online play" : "Visual only", notes, preview, acts);
 }
 
 /* The grid ('\23'), fields with '\t' between them: the tile selected; 1 if the button is; the
@@ -886,7 +856,6 @@ void mod_menu_row(const ModMenu *m, int row, const char *const keys[6], char *la
     if (item >= 0) { card(m, item, value, vn); return; }
     if (row != colors_rows(m)) return;
     if (m->l->off) snprintf(value, vn, "\3Mods are off (SSBU_MODS=0)");
-    else if (m->list) snprintf(value, vn, "\5No mods yet - Open Mods Folder, then copy them there");
     else if (m->tile == ROSTER_OTHER) snprintf(value, vn, "\5No mods of several fighters, stages, music or menus yet");
     else snprintf(value, vn, "\5No %s mods yet - Open Mods Folder, then copy them there", mod_roster_name(m->tile));
 }

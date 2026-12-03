@@ -661,7 +661,7 @@ void menu_run(void) {
             if (ev == MENU_TAB || ev == MENU_TAB_PREV) { page = (page + (ev == MENU_TAB ? 1 : PAGES - 1)) % PAGES; m.touched = 1; refreshed = 0; continue; }
             if (ev == MENU_BACK && page == P_CONTROLS && pad_menu_takes_back(&pm)) { m.touched = 1; pad_menu_event(&pm, MENU_BACK, 0); continue; }
             /* (at a page's top: nothing to go back from - it never plays; a Mods tile's page goes back to the grid) */
-            if (ev == MENU_BACK && !(page == P_MODS && !mm.list && mm.level == 1)) { m.touched = 1; continue; }
+            if (ev == MENU_BACK && !(page == P_MODS && mm.level == 1)) { m.touched = 1; continue; }
             if (page == P_CONTROLS) {
                 m.touched = 1;
                 if (ev == MENU_CHAR || ev == MENU_ERASE) continue;
@@ -807,7 +807,7 @@ void menu_run(void) {
             }
             int grid = mod_menu_grid(&mm);
             char to_grid[40] = "";   /* (a tile's page: back to the grid) */
-            if (!grid && !mm.list) snprintf(to_grid, sizeof to_grid, "\t%s=grid", back);
+            if (!grid) snprintf(to_grid, sizeof to_grid, "\t%s=grid", back);
             if (mm.dialog == 2) snprintf(footer, sizeof footer, "%s=choose\t%s=ignore", accept, back);
             else if (mm.dialog) snprintf(footer, sizeof footer, "%s=choose\t%s=cancel", accept, back);
             else if (mm.moving) snprintf(footer, sizeof footer, "%s=choose the color\t%s=place it\t%s=cancel", menu_device == MENU_KEYS ? "< >" : "D-pad", accept, back);
