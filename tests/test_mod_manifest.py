@@ -16,6 +16,18 @@ ROOT = Path(__file__).resolve().parent.parent
 CC = shutil.which('clang') or shutil.which('cc') or shutil.which('gcc')
 
 SKIN = ['fighter/palutena/model/body/c03/model.numdlb', 'ui/replace/chara/chara_3/chara_3_palutena_03.bntx']
+
+
+def _audio(count=4):   # (a .nus3audio the normalizer can read: tests/test_mod_normalize.py's)
+    head = b'AUDIINDX' + struct.pack('<II', 4, count)
+    tnid = b'TNID' + struct.pack('<I', 4 * count) + b''.join(struct.pack('<I', i) for i in range(count))
+    fixed = 8 + len(head) + len(tnid) + 8 + 8 * count + 8
+    adof = b'ADOF' + struct.pack('<I', 8 * count) + b''.join(struct.pack('<II', fixed + 16 * i, 16) for i in range(count))
+    body = head + tnid + adof + b'PACK' + struct.pack('<I', 16 * count) + b'U' * 16 * count
+    return b'NUS3' + struct.pack('<I', len(body)) + body
+
+
+AUDIO = _audio()
 PARAM = ['fighter/mario/param/fighter_param.prc']
 
 
@@ -34,9 +46,10 @@ def text(s, n=1):
 
 
 def encode(mods, host_id=0x1122334455667788, host='Alexis', lobby=0, nfiles=None, nmods=None):
-    """mods: dicts of name, flags, files [(path, size, sha)], and optionally id, fighter, to, url"""
+    """mods: dicts of name, flags, files [(path, size, sha)], and optionally id, fighter, to, url, plan (version 3)"""
     files = [f for m in mods for f in m.get('files', [])]
-    out = b'SNMF' + bytes([2]) + struct.pack('>Q', host_id) + host.encode().ljust(32, b'\0')
+    v3 = any('plan' in m for m in mods)
+    out = b'SNMF' + bytes([3 if v3 else 2]) + struct.pack('>Q', host_id) + host.encode().ljust(32, b'\0')
     out += struct.pack('>BBH', lobby, len(mods) if nmods is None else nmods, len(files) if nfiles is None else nfiles)
     for m in mods:
         fl = m.get('files', [])
@@ -47,6 +60,9 @@ def encode(mods, host_id=0x1122334455667788, host='Alexis', lobby=0, nfiles=None
             out += text(m['url'], 2) + m.get('url_sha', b'\x11' * 32)
     for p, size, sha in files:
         out += text(p) + struct.pack('>I', size) + sha
+    if v3:
+        for m in mods:
+            out += text(m.get('plan', ''), 2)
     return out
 
 
@@ -65,7 +81,7 @@ class ManifestTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='mod-manifest-test-')
         cls.exe = Path(cls.temp.name) / 'mod_manifest_test'
         r = subprocess.run([CC, '-O1', '-w', '-D_GNU_SOURCE', '-I', str(ROOT / 'runtime'), str(ROOT / 'tests/mod_manifest_test.c'),
-                            str(ROOT / 'runtime/mod_manifest.c'), str(ROOT / 'runtime/mod_sha256.c'), str(ROOT / 'runtime/mod_scan.c'),
+                            str(ROOT / 'runtime/mod_manifest.c'), str(ROOT / 'runtime/mod_sha256.c'), str(ROOT / 'runtime/mod_scan.c'), str(ROOT / 'runtime/mod_normalize.c'),
                             '-o', str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
             raise AssertionError(f'compiling the test failed:\n{r.stdout}{r.stderr}')
@@ -110,6 +126,8 @@ class ManifestTests(unittest.TestCase):
                                         why=w[7].replace(' url', ''), url=line.endswith(' url'), files=[]))
             elif w[0] == 'file':
                 res['mods'][-1]['files'].append((w[1], int(w[2]), w[3]))
+            elif w[0] == 'plan':
+                res['mods'][-1].setdefault('plan', []).append(w[1])
             elif w[0] == 'hash':
                 res['hash'] = w[1]
         return res
@@ -168,6 +186,47 @@ class ManifestTests(unittest.TestCase):
         self.assertNotIn('Link Skin', names)                                   # (a visual mod not shared: not told)
         self.assertEqual((names['Physics']['flags'], names['Physics']['nfiles']), (1, 0))   # (a gameplay one: told, no files)
         self.assertEqual(names['Pit Skin']['to'], [-1, -1, -1, 6, -1, -1, -1, -1])
+
+    def test_colors_left_out_are_not_given(self):
+        self.mod('Miku', [f'fighter/wiifit/model/body/c{c:02d}/model.numdlb' for c in range(8)] + ['fighter/wiifit/param/vl.prc'])
+        (self.mods / 'windowsmash.toml').write_text('[mod."Miku"]\n' + ''.join(f'wiifit.c{c:02d} = "off"\n' for c in range(8) if c != 3) +
+                                                    'wiifit.c03 = "c05"\n')
+        m, _ = self.build()
+        (miku,) = m['mods']
+        self.assertEqual([p for p, _, _ in miku['files']], ['fighter/wiifit/model/body/c03/model.numdlb'])   # (and no file of no color)
+        self.assertEqual(miku['to'], [-1, -1, -1, 5, -1, -1, -1, -1])
+
+    # ---- the host's corrections (mod-normalizer, room-mod-normalization) ------------------------
+    def test_a_fixed_mod_carries_its_corrections(self):
+        voice = 'sound/bank/fighter_voice/vc_gaogaen_c04'
+        self.mod('Garfield', [voice + '+us_en.nus3audio', 'fighter/gaogaen/model/body/c04/model.numdlb'], data=AUDIO)
+        self.mod('Pit Skin', SKIN)
+        plain, _ = self.build()
+        self.assertEqual((self.dir / 'manifest.bin').read_bytes()[4], 2)   # (nothing fixed: version 2, as before)
+        self.assertTrue(all('plan' not in x for x in plain['mods']))
+        m, _ = self.build(TEST_FIX_ALL='1')
+        self.assertEqual((self.dir / 'manifest.bin').read_bytes()[4], 3)
+        garfield = next(x for x in m['mods'] if x['name'] == 'Garfield')
+        self.assertEqual(sorted(garfield['plan']), [f'1 1 {voice}+us_en.nus3audio {voice}.nus3audio',
+                                                    f'3 3 {voice}+us_en.nus3audio {voice}.nus3bank'])
+        self.assertTrue(all('plan' not in x for x in m['mods'] if x['name'] != 'Garfield'))
+        again = self.parse((self.dir / 'manifest.bin').read_bytes())   # (read back as it was sent)
+        self.assertEqual(next(x for x in again['mods'] if x['name'] == 'Garfield')['plan'], garfield['plan'])
+        self.assertEqual(garfield['id'], next(x for x in plain['mods'] if x['name'] == 'Garfield')['id'])   # (the id is its files')
+
+    def test_corrections_that_could_harm_drop_their_mod(self):
+        mod = visual(paths=['sound/bank/fighter_voice/vc_lucina_c01.nus3audio'])
+        good = '3 3 sound/bank/fighter_voice/vc_lucina_c01.nus3audio sound/bank/fighter_voice/vc_lucina_c01.nus3bank'
+        self.assertEqual(self.parse(encode([{**mod, 'plan': good}]))['mods'][0]['why'], 'kept')
+        for bad in ['1 1 sound/bank/fighter_voice/vc_lucina_c01.nus3audio ../../etc/passwd',            # (a path a file may not have)
+                    '1 1 sound/bank/fighter_voice/vc_lucina_c01.nus3audio prebuilt/nro/release/lua2cpp_x.nro',   # (code)
+                    '1 1 sound/bank/fighter_voice/vc_lucina_c01.nus3audio fighter/lucina/param/vl.prc',  # (made to change the game)
+                    '3 3 sound/bank/fighter_voice/vc_lucina_c01.nus3audio ui/param/database/ui_chara_db.prc',   # (an added file not a bank)
+                    '1 1 fighter/mario/model/body/c00/model.numdlb fighter/mario/model/body/c01/model.numdlb',   # (not one of its files)
+                    '9 1 sound/bank/fighter_voice/vc_lucina_c01.nus3audio -', 'garbage']:
+            got = self.parse(encode([{**mod, 'plan': bad}]))
+            self.assertTrue(got['mods'][0]['why'].startswith('dropped:a correction it cannot have'), (bad, got['mods'][0]['why']))
+        self.assertIn('refused', self.parse(encode([{**mod, 'plan': good}])[:-10]))   # (cut short)
 
     def test_disabled_and_downloaded_mods_are_not_told(self):
         self.mod('.Off Skin', SKIN)
@@ -246,7 +305,7 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('refused', self.parse(encode([visual()], nfiles=3)))
         self.assertIn('refused', self.parse(encode([visual()] * 129)))
         self.assertIn('refused', self.parse(encode([visual()], host_id=0)))
-        self.assertIn('refused', self.parse(b'SNMF\x03' + encode([visual()])[5:]))   # (another version)
+        self.assertIn('refused', self.parse(b'SNMF\x04' + encode([visual()])[5:]))   # (another version)
 
     def test_paths_that_could_harm_drop_their_mod(self):
         bad = ['../save/system.dat', '/etc/passwd', 'fighter/mario/../../../x', 'skyline/plugins/a.nro', 'fighter/mario/a.nro',

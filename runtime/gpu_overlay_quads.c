@@ -1354,8 +1354,14 @@ static void mod_colors(float x, float y, float w, float h, const char *v) {
     if (!row) return;
     *row++ = 0;
     char *mv = strchr(row, '|'), *base = NULL, *icons[8] = {0};
-    int moving = 0;
-    if (mv) { *mv++ = 0; moving = atoi(mv); base = strchr(mv, '|'); }
+    int moving = 0, cursor = -1;
+    if (mv) {   /* "<moving>[:<the color chosen>]" */
+        *mv++ = 0;
+        moving = atoi(mv);
+        const char *colon = strchr(mv, ':');
+        base = strchr(mv, '|');
+        if (colon && (!base || colon < base)) cursor = atoi(colon + 1);
+    }
     if (base) {   /* "|<base>|<icon 0>|...|<icon 7>" */
         *base++ = 0;
         char *p = strchr(base, '|');
@@ -1385,6 +1391,8 @@ static void mod_colors(float x, float y, float w, float h, const char *v) {
         if (k == 'M') { edge = moving ? RGBA(110, 190, 255, 255) : M_GREEN; fill = moving ? RGBA(24, 50, 80, 255) : RGBA(36, 80, 32, 255); tc = RGBA(255, 255, 255, 255); }
         else if (k == 'o') { edge = RGBA(120, 124, 134, 255); fill = RGBA(52, 55, 62, 255); tc = M_TEXT; }
         else if (k == 's' || k == 'W') { edge = RGBA(255, 180, 60, 255); fill = k == 'W' ? RGBA(80, 56, 20, 255) : RGBA(60, 44, 20, 255); tc = RGBA(255, 226, 170, 255); }
+        else if (k == 'x') { edge = RGBA(200, 92, 80, 255); fill = RGBA(40, 26, 26, 255); tc = RGBA(255, 190, 180, 255); }   /* (the mod's, left out) */
+        if (c == cursor) rbox_edge(bx - 4, by - 4, bw + 8, bh + 8, 8, 2, RGBA(255, 255, 255, 255), RGBA(0, 0, 0, 0));
         rbox_edge(bx, by, bw, bh, 6, k == '.' ? 1 : 2, edge, fill);
         snprintf(num, sizeof num, "%d", c + 1);
         /* the color's stock icon: a mod's there, else the game's (chara_2) */
@@ -1395,10 +1403,11 @@ static void mod_colors(float x, float y, float w, float h, const char *v) {
         int tex = base && *base ? picture(key, &pw, &ph) : 0;
         if (tex) {
             float is = fminf(bw, bh) - 8;
-            image_fit(bx + (bw - is) / 2, by + (bh - is) / 2, is, is, tex, pw, ph, OVERLAY_IMAGE, k == '.' ? RGBA(170, 170, 176, 255) : RGBA(255, 255, 255, 255));
+            image_fit(bx + (bw - is) / 2, by + (bh - is) / 2, is, is, tex, pw, ph, OVERLAY_IMAGE, k == '.' || k == 'x' ? RGBA(170, 170, 176, 255) : RGBA(255, 255, 255, 255));
             text_ex(bx + 5, by + bh - CELL_H * 0.6f - 3, 0.6f, 0, tc, tc, 0, num);
         } else text_ex(bx + (bw - text_w(num, 1, 0)) / 2, by + (bh - CELL_H) / 2, 1, 0, tc, tc, 0, num);
         if (k == 'o' || k == 's') disc(bx + bw - 9, by + 9, 3.5f, k == 's' ? RGBA(255, 180, 60, 255) : RGBA(170, 174, 182, 255));
+        if (k == 'x') text_ex(bx + bw - 14, by + 2, 0.7f, 0, RGBA(255, 120, 100, 255), RGBA(255, 120, 100, 255), 0, "x");
         if (k == 's' || k == 'W') disc(bx + bw - 18, by + 9, 3.5f, RGBA(255, 180, 60, 255));
     }
     if (moving) {

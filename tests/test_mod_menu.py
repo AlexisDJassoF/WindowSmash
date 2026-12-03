@@ -29,7 +29,7 @@ class ModMenuTests(unittest.TestCase):
         flags = ['-O1', '-w', '-D_GNU_SOURCE', '-I', str(ROOT / 'runtime'), '-I', str(ROOT / 'runtime/linux/include'),
                  '-I', str(DXVK_INCLUDE / 'windows'), '-I', str(DXVK_INCLUDE / 'directx')]
         r = subprocess.run([CC, *flags, '-pthread', str(ROOT / 'tests/mod_menu_test.c'), str(ROOT / 'runtime/mod_menu.c'),
-                            str(ROOT / 'runtime/mod_scan.c'), str(ROOT / 'runtime/mod_roster.c'), str(ROOT / 'runtime/mod_recovery.c'),
+                            str(ROOT / 'runtime/mod_scan.c'), str(ROOT / 'runtime/mod_normalize.c'), str(ROOT / 'runtime/mod_roster.c'), str(ROOT / 'runtime/mod_recovery.c'),
                             *[str(ROOT / 'runtime' / f) for f in ('mod_cache.c', 'mod_fetch.c', 'mod_sync.c', 'mod_zip.c', 'mod_manifest.c', 'mod_sha256.c')],
                             '-lm', '-o', str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
@@ -160,6 +160,254 @@ class ModMenuTests(unittest.TestCase):
         self.assertIn('[mod."A Frieren"]\npalutena.c03 = "c06"', slots)
         self.assertIn('[mod."B Other"]\npalutena.c06 = "c03"', slots)
         self.assertEqual(self.run_menu()['mods'][0], 'A Frieren:E:palutena:c06:0:0:A Frieren')   # read back
+
+    def load(self, *off):
+        """What the game would load ({path: mod}); off: (key, color, on) to leave out first"""
+        args = ['--off', str(self.mods), *map(str, off)] if off else ['--load', str(self.mods)]
+        r = subprocess.run([str(self.exe), *args], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        if off:
+            self.assertEqual(lines[0], 'ok')
+        return dict(l[5:].rsplit(':', 1) for l in lines if l.startswith('load='))
+
+    def eight_slots(self, folder='Miku'):
+        self.mod(folder, [f'fighter/wiifit/model/body/c{c:02d}/model.numdlb' for c in range(8)] +
+                 [f'sound/bank/fighter_voice/vc_wiifit_c{c:02d}.nus3audio' for c in range(8)] +
+                 ['fighter/wiifit/param/vl.prc', 'ui/param/database/ui_chara_db.prc'])
+
+    def test_one_slot_of_a_mod_of_eight(self):
+        self.eight_slots()
+        self.assertEqual(len(self.load()), 18)
+        for c in (0, 1, 2, 4, 5, 6, 7):
+            self.load('Miku', c, 1)
+        got = self.load()
+        self.assertEqual(sorted(got), ['fighter/wiifit/model/body/c03/model.numdlb',
+                                       'sound/bank/fighter_voice/vc_wiifit_c03.nus3audio',
+                                       'ui/param/database/ui_chara_db.prc'])   # (no color, not of the fighter: stays)
+        slots = (self.mods / 'windowsmash.toml').read_text()
+        self.assertIn('wiifit.c00 = "off"', slots)
+        self.assertNotIn('wiifit.c03', slots)
+        self.assertEqual(self.run_menu()['mods'][0].split(':')[3], 'c03')   # read back: only c03 is its color
+        out = self.page('wiifit', 'zrra')   # the one left moves: c03 -> c05
+        self.assertEqual(out['mods'][0].split(':')[3], 'c05')
+        self.assertIn('fighter/wiifit/model/body/c05/model.numdlb', self.load())
+        self.assertIn('sound/bank/fighter_voice/vc_wiifit_c05.nus3audio', self.load())
+
+    def test_leave_colors_out_from_the_page(self):
+        self.eight_slots()
+        out = self.page('wiifit', 'z')   # (moving: the cursor on its first color)
+        self.assertIn('|11111111'.replace('1', 'M')[1:], out['rows'][0])
+        self.assertIn('|1:0|', out['rows'][0])
+        self.assertIn('X=leave out color 1', out['rows'][-2])
+        out = self.page('wiifit', 'zx')   # color 1 left out
+        self.assertIn('Its color 1 left out', out['note'])
+        self.assertIn('\\24Wii Fit Trainer|xMMMMMMM|1:0|', out['rows'][0])
+        self.assertIn('X=take back color 1', out['rows'][-2])
+        self.assertIn('wiifit.c00 = "off"', (self.mods / 'windowsmash.toml').read_text())
+        out = self.page('wiifit', 'zdx')   # (the cursor on its first color loaded, 2; down: color 3) left out too
+        self.assertIn('|xMxMMMMM|1:2|', out['rows'][0])
+        self.assertNotIn('fighter/wiifit/model/body/c02/model.numdlb', self.load())
+        out = self.page('wiifit', 'zdx')   # taken back
+        self.assertIn('|xMMMMMMM|1:2|', out['rows'][0])
+        self.assertIn('fighter/wiifit/model/body/c02/model.numdlb', self.load())
+        self.assertIn('-1 of its colors left out', out['rows'][-2])
+
+    def test_keep_one_color_and_move_it(self):
+        self.eight_slots()
+        out = self.page('wiifit', 'zx' + 'dx' + 'ddx' + 'dx' + 'dx' + 'dx' + 'dx')   # c00, c01, (skip c02) c03.. no: every one but c02
+        mods = out['mods'][0].split(':')
+        self.assertEqual(mods[3], 'c02')
+        out = self.page('wiifit', 'zrrrrra')   # the one left: c02 -> c07
+        self.assertEqual(out['mods'][0].split(':')[3], 'c07')
+        got = self.load()
+        self.assertIn('fighter/wiifit/model/body/c07/model.numdlb', got)
+        self.assertIn('sound/bank/fighter_voice/vc_wiifit_c07.nus3audio', got)
+        self.assertEqual(sum(p.startswith('fighter/wiifit/model/') for p in got), 1)
+        out = self.page('wiifit', 'zx')   # (the cursor on the one it keeps: not left out)
+        self.assertIn('its only color left', out['note'])
+
+    def test_a_click_on_the_action_leaves_it_out(self):
+        self.eight_slots()
+        out = self.page('wiifit', 'zA2;')
+        self.assertIn('wiifit.c00 = "off"', (self.mods / 'windowsmash.toml').read_text())
+
+    def test_one_color_mod_shows_no_choice(self):
+        self.skin('Only', color=2)
+        out = self.page('palutena', 'z')
+        self.assertNotIn('leave out', out['rows'][-2])
+        self.assertNotIn('|1:', out['rows'][0])
+
+    def test_a_colors_sound_comes_from_one_mod(self):
+        voice = 'sound/bank/fighter_voice/vc_lucina_c00'
+        self.mod('A Bank', [voice + '.nus3bank'])                     # (first: its bank wins the path)
+        self.mod('B Voice', [voice + '.nus3audio', voice + '.nus3bank'])
+        self.mod('C Mine', ['sound/bank/fighter/se_lucina_c01.nus3audio', 'sound/bank/fighter/se_lucina_c01.nus3bank'])
+        self.mod('D Alone', ['sound/bank/fighter_voice/vc_mario_c02.nus3audio'])
+        got = self.load()
+        self.assertNotIn(voice + '.nus3audio', got)   # (B's samples with A's bank: neither)
+        self.assertNotIn(voice + '.nus3bank', got)
+        self.assertEqual(got['sound/bank/fighter/se_lucina_c01.nus3bank'], 'C Mine')   # (one mod's pair: both)
+        self.assertEqual(got['sound/bank/fighter/se_lucina_c01.nus3audio'], 'C Mine')
+        self.assertEqual(got['sound/bank/fighter_voice/vc_mario_c02.nus3audio'], 'D Alone')   # (samples alone: as today)
+
+    def test_colors_off_have_no_conflicts_and_come_back(self):
+        self.eight_slots('A Miku')
+        self.skin('B Wii', fighter='wiifit', color=3)
+        self.assertEqual(self.run_menu()['mods'][1].split(':')[4], '1')   # B's c03 is A's too
+        self.load('A Miku', 3, 1)
+        mods = self.run_menu()['mods']
+        self.assertEqual([m.split(':')[4] for m in mods], ['0', '0'])
+        self.assertEqual(self.load()['fighter/wiifit/model/body/c03/model.numdlb'], 'B Wii')
+        self.assertNotIn('fighter/wiifit/param/vl.prc', self.load())   # (a color off: its files of no color too)
+        self.load('A Miku', 3, 0)
+        self.assertFalse((self.mods / 'windowsmash.toml').exists())
+        self.assertIn('fighter/wiifit/param/vl.prc', self.load())
+
+    def test_every_color_off_loads_nothing(self):
+        self.skin('Only', color=2)
+        self.load('Only', 2, 1)
+        self.assertEqual(self.load(), {})
+        self.assertEqual(self.run_menu()['mods'][0].split(':')[1], 'E')   # (the folder is not renamed)
+
+    # ---- the normalizer's questions (openspec change mod-normalizer) ------------------------------
+    @staticmethod
+    def sounds(count=36):
+        """A .nus3audio of count sounds (as tests/test_mod_normalize.py's)"""
+        import struct
+        head = b'AUDIINDX' + struct.pack('<II', 4, count)
+        tnid = b'TNID' + struct.pack('<I', 4 * count) + b''.join(struct.pack('<I', i) for i in range(count))
+        fixed = 8 + len(head) + len(tnid) + 8 + 8 * count + 8
+        adof = b'ADOF' + struct.pack('<I', 8 * count) + b''.join(struct.pack('<II', fixed + 16 * i, 16) for i in range(count))
+        body = head + tnid + adof + b'PACK' + struct.pack('<I', 16 * count) + b'U' * 16 * count
+        return b'NUS3' + struct.pack('<I', len(body)) + body
+
+    def voice(self, folder, fighter, color):
+        p = self.mods / folder / f'sound/bank/fighter_voice/vc_{fighter}_c{color:02d}.nus3audio'
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(self.sounds())
+        self.skin(folder, fighter=fighter, color=color)
+
+    def check(self, script=''):
+        return self.run_menu(script, TEST_NORMALIZE='1')
+
+    def verdicts(self):
+        f = self.mods.parent / 'cache/mods/verdicts.txt'
+        return sorted(l.split('\t')[1:] for l in f.read_text().splitlines() if not l.startswith('#')) if f.exists() else []
+
+    def test_normalizer_asks_each_mod_in_turn(self):
+        self.voice('A Astolfo', 'lucina', 1)
+        self.voice('B Clark', 'mario', 6)
+        out = self.check()
+        self.assertEqual((out['normalize'], out['dialog']), ('1', '3 0'))
+        self.assertEqual((out['level'], out['sel']), ('1', 'A Astolfo'))   # (its page under the question)
+        q = out['question']
+        self.assertTrue(q.startswith('Check a mod | A Astolfo (Lucina) loads better with fixes: a sound bank of its own.'), q)
+        self.assertTrue(q.endswith(' | Fix|Disable|Leave as is'), q)
+        out = self.check('a')   # Fix A: B's question
+        self.assertEqual((out['dialog'], out['sel']), ('3 0', 'B Clark'))
+        self.assertIn('A Astolfo fixed', out['note'])
+        out = self.check('dda')   # B: Leave as is
+        self.assertEqual((out['dialog'], out['sel']), ('0 0', 'B Clark'))
+        self.assertEqual(self.verdicts(), [['fix', 'A Astolfo'], ['keep', 'B Clark']])
+        out = self.check()
+        self.assertEqual((out['normalize'], out['dialog']), ('0', '0 0'))   # (nothing asked again)
+        self.assertEqual(sorted(p.relative_to(self.mods).as_posix() for p in self.mods.rglob('*') if p.is_file()),
+                         sorted(['A Astolfo/sound/bank/fighter_voice/vc_lucina_c01.nus3audio', f'A Astolfo/{SKIN.replace("palutena", "lucina").replace("c03", "c01")}/model.numdlb',
+                                 'A Astolfo/ui/replace/chara/chara_3/chara_3_lucina_01.bntx',
+                                 'B Clark/sound/bank/fighter_voice/vc_mario_c06.nus3audio', 'B Clark/fighter/mario/model/body/c06/model.numdlb',
+                                 'B Clark/ui/replace/chara/chara_3/chara_3_mario_06.bntx']))   # (mods/ as it was)
+
+    def test_back_leaves_it_this_once_and_marks_the_tile(self):
+        self.voice('Astolfo', 'lucina', 1)
+        out = self.check('b')
+        self.assertEqual(out['dialog'], '0 0')
+        self.assertEqual(self.verdicts(), [])
+        self.assertEqual(out['sums']['Lucina'][2:], ('!', 'Astolfo: its check has something to choose'))
+        self.assertEqual(self.check()['dialog'], '3 0')   # (asked again next time)
+
+    def test_disable_from_the_question(self):
+        self.voice('Astolfo', 'lucina', 1)
+        out = self.check('da')
+        self.assertEqual(out['mods'][0].split(':')[:2], ['Astolfo', 'D'])
+        self.assertTrue((self.mods / '.Astolfo').is_dir())
+        self.assertEqual(self.check()['normalize'], '0')   # (disabled: not asked)
+
+    def test_fix_all(self):
+        for k, (f, c) in enumerate([('lucina', 0), ('lucina', 1), ('mario', 6), ('ness', 0), ('link', 3)]):
+            self.voice(f'{k} {f}', f, c)
+        out = self.check('daa')   # (the summary first: Review one by one) the first fixed; four left
+        self.assertTrue(out['question'].endswith('Fix|Disable|Leave as is|Fix all 4 left'), out['question'])
+        out = self.check('daddda')
+        self.assertEqual(out['dialog'], '0 0')
+        self.assertEqual([v[0] for v in self.verdicts()], ['fix'] * 5)
+
+    def many(self):
+        for k, (f, c) in enumerate([('lucina', 0), ('lucina', 1), ('mario', 6), ('ness', 0)]):
+            self.voice(f'{k} {f}', f, c)
+        self.mod('9 Params', ['fighter/ness/model/body/c03/model.numdlb', 'fighter/ness/param/vl.prc'])   # (a warning only)
+
+    def test_many_to_ask_about_one_summary_first(self):
+        self.many()
+        out = self.check()
+        self.assertEqual((out['dialog'], out['level']), ('3 0', '0'))   # (over the grid)
+        q = out['question']
+        self.assertTrue(q.startswith('Check your mods | 4 mods load better with fixes'), q)
+        self.assertIn('1 more has warnings only.', q)
+        self.assertTrue(q.endswith(' | Fix all|Review one by one|Leave all as is'), q)
+        out = self.check('a')   # Fix all
+        self.assertEqual(out['dialog'], '0 0')
+        self.assertIn('4 mods fixed, 1 left as they are', out['note'])
+        self.assertEqual(sorted(self.verdicts()), [['fix', '0 lucina'], ['fix', '1 lucina'], ['fix', '2 mario'], ['fix', '3 ness'], ['keep', '9 Params']])
+        self.assertEqual(self.check()['normalize'], '0')
+
+    def test_summary_leave_all_and_back(self):
+        self.many()
+        out = self.check('b')   # (this time only)
+        self.assertEqual(out['dialog'], '0 0')
+        self.assertIn('asked again next time', out['note'])
+        self.assertEqual(self.verdicts(), [])
+        out = self.check('dda')   # Leave all as is
+        self.assertEqual([v[0] for v in self.verdicts()], ['keep'] * 5)
+        self.assertEqual(self.check()['normalize'], '0')
+
+    def test_few_to_ask_about_no_summary(self):
+        for k, (f, c) in enumerate([('lucina', 0), ('lucina', 1), ('mario', 6)]):
+            self.voice(f'{k} {f}', f, c)
+        self.assertTrue(self.check()['question'].startswith('Check a mod | 0 lucina'))
+
+    def test_detail_says_it_and_check_asks_again(self):
+        self.voice('Astolfo', 'lucina', 1)
+        out = self.check('a')   # fixed
+        detail = out['rows'][-2]
+        self.assertIn('-Check: fixed (1 fix; the fixed files in cache/mods)', detail)
+        self.assertIn('a copy of the game\'s bank served with an ID of the mod\'s own', detail)
+        self.assertIn('View=Check', detail)
+        self.assertEqual(self.check('v')['dialog'], '0 0')   # (the grid: no mod selected)
+        out = self.check('Tlucina;v')
+        self.assertEqual(out['dialog'], '3 0')
+        self.assertTrue(out['question'].startswith('Check again | Astolfo'), out['question'])
+        self.assertIn('Now: fixed.', out['question'])
+        out = self.check('Tlucina;vdda')   # Leave as is now
+        self.assertEqual(self.verdicts(), [['keep', 'Astolfo']])
+        self.assertFalse(list((self.mods.parent / 'cache/mods/normalized').rglob('*.nus3bank')))
+
+    def test_the_recoverys_question_comes_first(self):
+        self.voice('Astolfo', 'lucina', 1)
+        rec = self.mods.parent / 'rec'
+        rec.mkdir()
+        safe = dict(TEST_NORMALIZE='1', TEST_RECOVERY_DIR=str(rec), TEST_RECOVERY_SAFE='1')
+        out = self.run_menu('', **safe)
+        self.assertEqual((out['normalize'], out['dialog'].split()[0]), ('1', '2'))
+        out = self.run_menu('b', **safe)   # (the recovery ignored: the check's question next)
+        self.assertEqual(out['dialog'], '3 0')
+        self.assertIn('Astolfo', out['question'])
+
+    def test_a_mod_with_nothing_to_say_is_not_asked(self):
+        self.skin('Skin')
+        out = self.check('Tpalutena;v')
+        self.assertEqual((out['normalize'], out['dialog']), ('0', '0 0'))
+        self.assertIn('nothing to fix or say', out['note'])
 
     def test_move_cancel_and_limits(self):
         self.skin('Skin', color=6)

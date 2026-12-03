@@ -19,7 +19,8 @@ enum { MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT, MENU_ACCEPT, MENU_BACK, MENU_C
        MENU_MOVE,       /* the right trigger (move a mod to another color); F and M typed come as MENU_CHAR */
        MENU_START,      /* play (Start / OPTIONS / +, F5): the only key that starts the game, besides a click on Play */
        MENU_SHARE,      /* the Mods page: shared in rooms hosted here or not (the left trigger; S typed comes as MENU_CHAR) */
-       MENU_HOVER };    /* the mouse moved (x, y: its pixel in the window's drawable): the Mods page's grid selects the tile under it */
+       MENU_HOVER,      /* the mouse moved (x, y: its pixel in the window's drawable): the Mods page's grid selects the tile under it */
+       MENU_REVIEW };   /* the Mods page: the selected mod's check (the normalizer) - a pad's Select / View / -, N typed comes as MENU_CHAR */
 extern volatile int menu_active;
 extern volatile int menu_typing;            /* the selected row takes text: Space types, not plays */
 void menu_input(int event, int x, int y);   /* x, y: a click's pixel in the window's drawable */

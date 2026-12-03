@@ -40,7 +40,7 @@ class CacheTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='mod-cache-test-')
         cls.exe = Path(cls.temp.name) / 'mod_cache_test'
         srcs = ['tests/mod_cache_test.c', 'runtime/mod_cache.c', 'runtime/mod_fetch.c', 'runtime/mod_sync.c', 'runtime/mod_zip.c',
-                'runtime/mod_manifest.c', 'runtime/mod_sha256.c', 'runtime/mod_scan.c']
+                'runtime/mod_manifest.c', 'runtime/mod_sha256.c', 'runtime/mod_scan.c', 'runtime/mod_normalize.c']
         r = subprocess.run([CC, '-O1', '-g', '-w', '-D_GNU_SOURCE', '-pthread', '-I', str(ROOT / 'runtime'), *[str(ROOT / s) for s in srcs],
                             '-o', str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
@@ -99,8 +99,14 @@ class CacheTests(unittest.TestCase):
                 res['fetch'].append(line.split()[1:])
         return res
 
-    def load(self, host, mode, own=False):
-        out, _ = self.run_exe('load', self.cache, f'{host:016x}', mode, *([self.own] if own else []))
+    def load(self, host, mode, own=False, game=None):
+        if game:
+            r = subprocess.run([str(self.exe), 'load', str(self.cache), f'{host:016x}', mode, *([str(self.own)] if own else [])],
+                               capture_output=True, text=True, timeout=60, env={**os.environ, 'TEST_GAME': str(game)})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = r.stdout
+        else:
+            out, _ = self.run_exe('load', self.cache, f'{host:016x}', mode, *([self.own] if own else []))
         return {l.split(' ', 2)[1]: l.split(' ', 2)[2] for l in out.splitlines() if l.startswith('load ')}   # dest: mod (and ' @dir' for a new file)
 
     def blobs(self):
@@ -218,6 +224,43 @@ class CacheTests(unittest.TestCase):
         self.assertFalse((view / 'Pikachu_Ice').exists())
         self.run_exe('delete', self.cache, f'{A:016x}')
         self.assertFalse(view.exists())
+
+    def test_the_hosts_corrections_are_played_with(self):
+        # mod-normalizer: the host fixed Garfield (its +us_en voice served without it, its bank one of its own);
+        # who joins loads it so, its bank a copy of its own game's, never asked
+        voice = 'sound/bank/fighter_voice/vc_gaogaen_c04'
+        audio = b'garfield voice' * 10
+        plan = f'1 1 {voice}+us_en.nus3audio {voice}.nus3audio\n3 3 {voice}+us_en.nus3audio {voice}.nus3bank\n'
+        host = {'name': 'Garfield', 'flags': 2, 'fighter': 'gaogaen', 'files': [(voice + '+us_en.nus3audio', len(audio), hashlib.sha256(audio).digest())],
+                'data': {voice + '+us_en.nus3audio': audio}, 'plan': plan}
+        self.accept([host])
+        kept = next((self.cache / '.hosts').iterdir()) / 'host.toml'
+        self.assertIn(f'fix = "1 1 {voice}+us_en.nus3audio {voice}.nus3audio"', kept.read_text())
+        self.assertEqual((self.cache / 'Alexis' / 'Garfield' / '.normalize').read_text(), plan)
+        game = self.dir / 'game'
+        (game / voice).parent.mkdir(parents=True)
+        (game / (voice + '.nus3bank')).write_bytes(b'NUS3 the game bank')
+        got = self.load(A, 'mirror', game=game)
+        self.assertEqual(got[voice + '.nus3audio'], 'Garfield')
+        self.assertNotIn(voice + '+us_en.nus3audio', got)
+        mod, _, bank_id, copy = got[voice + '.nus3bank'].split(' ')
+        self.assertEqual((mod, copy), ('Garfield', 'copy'))
+        self.assertGreaterEqual(int(bank_id), 12288)
+        # the player's own mod with a bank of its own too, in overlay: not the same ID
+        own = self.own / 'Mine' / 'sound/bank/fighter_voice'
+        own.mkdir(parents=True)
+        (self.own / 'Mine' / 'fighter/lucina/model/body/c01').mkdir(parents=True)
+        (self.own / 'Mine' / 'fighter/lucina/model/body/c01/model.numdlb').write_bytes(b'm')
+        (own / 'vc_lucina_c01.nus3audio').write_bytes(b'x')
+        (game / 'sound/bank/fighter_voice/vc_lucina_c01.nus3bank').write_bytes(b'NUS3 lucina')
+        (self.dir / 'cache/mods').mkdir(parents=True)
+        (self.dir / 'cache/mods/verdicts.txt').write_text('')
+        got = self.load(A, 'overlay', own=True, game=game)
+        self.assertNotIn('vc_lucina_c01.nus3bank', ' '.join(got))   # (its own: no verdict, loaded as it is)
+        # an index edited by hand cannot add a correction that could harm
+        kept.write_text(kept.read_text().replace(f'{voice}.nus3audio"', 'fighter/gaogaen/param/vl.prc"').replace('fix = "3 3', 'fix = "3 3 ../../x'))
+        got = self.load(A, 'mirror', game=game)
+        self.assertNotIn('fighter/gaogaen/param/vl.prc', got)
 
     def test_new_files_through_config_json(self):
         import json

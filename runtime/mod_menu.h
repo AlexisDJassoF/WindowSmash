@@ -7,7 +7,8 @@
  * opens the tile's page: its eight colors, its mods as cards and the selected one's detail beside
  * them, and B (Esc) goes back to the grid. There, A enables or disables the mod, X (Delete) asks
  * whether to delete it - Cancel chosen when the question opens -, the right trigger (M) moves it to
- * another color of its fighter (left/right, A places it there, B cancels), the left trigger (S)
+ * another color of its fighter (left/right, A places it there, B cancels; up/down choose one of its
+ * colors and X leaves it out or takes it back - mod-normalizer's slots), the left trigger (S)
  * shares it in the rooms hosted here or not (netplay-mod-sync); and Y (F) opens the folder on both.
  * Changes apply at the next Play.
  *
@@ -24,6 +25,10 @@
 enum { MOD_EV_NONE, MOD_EV_BACK, MOD_EV_OPEN_FOLDER,
        MOD_EV_NO_MODS };   /* what mod_menu_event says to do (the recovery's: start without mods, this once) */
 enum { REC_OPT_DISABLE, REC_OPT_LAST_GOOD, REC_OPT_NO_MODS, REC_OPT_IGNORE };   /* the recovery's choices */
+enum { NORM_OPT_FIX, NORM_OPT_DISABLE, NORM_OPT_KEEP, NORM_OPT_FIX_ALL,           /* the normalizer's: a mod's question */
+       NORM_OPT_SUM_FIX, NORM_OPT_SUM_REVIEW, NORM_OPT_SUM_KEEP };                  /* and the summary's, with many to ask */
+#define NORM_SUMMARY 3    /* more mods than this to ask about: one question for them all first */
+enum { NORM_NONE, NORM_PENDING, NORM_FIXED, NORM_KEPT };   /* a mod's check: nothing to say, not chosen yet, fixed, left as it is */
 
 /* A tile's mods, counted when the folder is read: the marks from the enabled ones alone */
 typedef struct RosterSum {
@@ -55,18 +60,28 @@ typedef struct ModMenu {
     uint64_t in_use;          /* the host whose room mods this start uses (SSBU_ROOM_MODS), 0 none */
     int in_use_mode;
     int on_button;            /* Open Mods Folder selected instead */
-    int dialog, dialog_sel;   /* 1 the delete question open (0 Cancel, 1 Delete); 2 the recovery's (an option of rec_opts) */
+    int dialog, dialog_sel;   /* 1 the delete question open (0 Cancel, 1 Delete); 2 the recovery's (an option of rec_opts);
+                               * 3 the normalizer's (an option of norm_opts) */
     Recovery rec;             /* the recovery's: what happened last time (mod_recovery.h) */
     char rec_dir[1024];       /* (cache/mods: last_good.txt) */
     int rec_opts[4], nrec_opts;
+    int norm_on;              /* the normalizer's checks shown (mod_menu_normalize) */
+    unsigned char norm[MOD_MAX];                 /* each mod's check: NORM_* */
+    unsigned short norm_fix[MOD_MAX], norm_warn[MOD_MAX];   /* its corrections, its warnings */
+    char norm_q[MOD_MAX][128];                   /* the mods whose question is to come (their keys), in order */
+    int norm_n, norm_at, norm_review;            /* how many, the one asked now; 1: asked from its detail */
+    int norm_summary;                            /* 1: the summary's question comes (or is open) first */
+    int norm_opts[4], nnorm_opts;
+    char norm_text[700];      /* the question's title and text */
     int moving, delta;        /* moving the selected mod: by how many colors so far */
+    int slot_at;              /* while moving: the mod's own color up/down chose (X leaves it out or takes it back) */
     int preview;              /* which of the selected mod's colors its preview shows (left/right) */
     char note[200];           /* what the last action did, for the footer ('!' first: it failed) */
 } ModMenu;
 
 void mod_menu_init(ModMenu *m, ModList *l);
 void mod_menu_reload(ModMenu *m);   /* the folder read again, the same mod selected */
-/* MENU_UP/DOWN/LEFT/RIGHT/ACCEPT/BACK/DELETE/FOLDER/MOVE/SHARE, or MENU_CHAR c (f, m, s): a MOD_EV_* */
+/* MENU_UP/DOWN/LEFT/RIGHT/ACCEPT/BACK/DELETE/FOLDER/MOVE/SHARE/REVIEW, or MENU_CHAR c (f, m, s, n): a MOD_EV_* */
 int mod_menu_event(ModMenu *m, int event, int c);
 
 /* The grid (level 0): the stick, as controllers.ini's dead zone (percent,
@@ -81,19 +96,27 @@ void mod_menu_hover(ModMenu *m, int tile);
 int mod_menu_click_tile(ModMenu *m, int tile);
 void mod_menu_set_cols(ModMenu *m, int cols);
 
-/* The rows gfx_menu draws. The grid: '\23' (every tile, the cursor, the label), then the button. A
+/* The rows gfx_menu draws (keys: 7, the seventh the review's). The grid: '\23' (every tile, the cursor, the label), then the button. A
  * tile's page: its colors ('\24', not in Other's), a card per mod (or a note when there are none), the
  * detail (a picture beside them), then the button. keys: what the hints name - accept, delete, move, open the folder,
  * back, share (a pad's "^XS"... or a key) */
 int mod_menu_rows(const ModMenu *m);
 int mod_menu_button_row(const ModMenu *m);
 int mod_menu_selected_row(const ModMenu *m);
-void mod_menu_row(const ModMenu *m, int row, const char *const keys[6], char *label, unsigned ln, char *value, unsigned vn);
+void mod_menu_row(const ModMenu *m, int row, const char *const keys[7], char *label, unsigned ln, char *value, unsigned vn);
 /* The recovery (mod_recovery.h): after a failed session (or the safe mode) its question opens over the
  * page, on the suspect's tile - disable the suspect (chosen at first, when there is one), back to the
  * last mods that worked (those enabled since are disabled), start without mods this once
  * (MOD_EV_NO_MODS; chosen at first in the safe mode), ignore (B, Esc). dir: cache/mods. */
 void mod_menu_recovery(ModMenu *m, const Recovery *r, const char *dir);
+/* The normalizer (mod_normalize.h): each mod's check shown (its detail, its tile's mark), and a question
+ * for each enabled mod with something to fix or say and nothing chosen yet, one after the other (after the
+ * recovery's) - Fix (chosen at first, when there is something to fix), Disable, Leave as is, and Fix all
+ * with more than three; B (Esc) leaves it as it is this once, unsaid. With more than NORM_SUMMARY mods
+ * to ask about, one question first: Fix all (the ones with fixes fixed, the ones with warnings only left as
+ * they are), Review one by one (then each one's), Leave all as is; B: all as they are this once. The selected mod's (MENU_REVIEW, N)
+ * asks again. 1 a question is open or to come. */
+int mod_menu_normalize(ModMenu *m);
 /* The question open, for overlay_menu_dialog: its text ('\t' between the title and the question, then
  * '\t' and its buttons' labels with '|' between them: none, Cancel and Delete) */
 void mod_menu_dialog_text(const ModMenu *m, char *out, unsigned n);

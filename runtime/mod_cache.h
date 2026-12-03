@@ -31,6 +31,7 @@ typedef struct HostMod {
     int gameplay, active;
     signed char to[MOD_COLORS];
     int first, nfiles;
+    char *plan;                /* the corrections the host plays it with (ManiMod.plan), malloc'd; NULL none */
 } HostMod;
 typedef struct HostIndex {
     uint64_t host_id;

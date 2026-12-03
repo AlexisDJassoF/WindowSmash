@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "host.h"
+#include "mod_normalize.h"
 #include "mod_arc.h"
 #include "mod_recovery.h"
 #include "mod_cache.h"
@@ -228,6 +229,13 @@ static BOOL CALLBACK mods_init(PINIT_ONCE o, PVOID p, PVOID *ctx) {
     mod_body_hook = mod_arc_game_body;          /* (a move to a color of another body: undone for this load) */
     mod_game_file_hook = mod_arc_game_file;     /* (a moved mod's param entries of its colors: taken along) */
     mod_scan(l, mod_root(root, sizeof root));
+    {   /* the normalizer (mod_normalize.h): what is not any mod's gone; a mod with corrections nobody chose loads as it is */
+        static int pending[MOD_MAX];
+        int np = mod_normalize_pending(l, pending, MOD_MAX);
+        for (int i = 0; i < np; i++)
+            fprintf(stderr, "[mods] %s: the normalizer has something to say (Mods page); loaded as it is\n", l->mods[pending[i]].key);
+        mod_normalize_tidy(l);
+    }
     mod_room_tidy();   /* (mods/.netplay: old hosts forgotten, unfinished downloads gone) */
     uint64_t room_host;
     int room_mode, n;

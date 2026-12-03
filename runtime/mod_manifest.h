@@ -18,7 +18,10 @@
  *           to[8] (i8: -1 where it is), files u16, then with MM_URL: url (length u16, bytes), sha256[32]
  *   a file: path (length u8, bytes), size u32, sha256[32]   (a mod's config.json too, as "config.json": the
  *           ARCropolis file that says where its new files go - data, never code)
- * the mods first, then all the files, a mod's after the one before's. mani_parse takes nothing it
+ * the mods first, then all the files, a mod's after the one before's. Version 3 (only when some mod has
+ * corrections: a host with none sends version 2, as before) then has, for each mod in order, its
+ * corrections (openspec change mod-normalizer, room-mod-normalization): length u16, then lines
+ * "<fix> <rule> <path> <served>" (mod_normalize.h's mod_plan_text) - the same paths rules as files. mani_parse takes nothing it
  * has not checked: a manifest cut short or with a wrong count is refused whole; a mod with a path
  * outside the allowed ones, a size past the limits, an id that is not its files' is dropped (why:
  * ManiMod.why) and the rest kept. */
@@ -28,7 +31,8 @@
 
 #include "mod_scan.h"
 
-#define MANI_VERSION 2
+#define MANI_VERSION 3          /* (the highest read; 2 is sent when no mod has corrections) */
+#define MANI_PLAN_MAX 8192      /* a mod's corrections' text, at most */
 #define MANI_MODS 128
 #define MANI_FILES 20000
 #define MANI_TOTAL (4ull << 30)
@@ -57,6 +61,7 @@ typedef struct ManiMod {
     int first, nfiles;      /* its files in Manifest.files */
     uint64_t bytes;
     char why[96];           /* mani_parse: why it was dropped ("" kept) */
+    char *plan;             /* the corrections the host plays it with (mod_plan_text), malloc'd; NULL none */
 } ManiMod;
 
 typedef struct Manifest {

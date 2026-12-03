@@ -20,6 +20,20 @@
 
 const char *rt_data_dir = ".";
 
+static void *game_file(const char *path, uint64_t *size) {   /* TEST_GAME/<path> */
+    char p[2048];
+    snprintf(p, sizeof p, "%s/%s", getenv("TEST_GAME"), path);
+    FILE *f = fopen(p, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    void *b = malloc(n > 0 ? (size_t)n : 1);
+    *size = b ? fread(b, 1, (size_t)n, f) : 0;
+    fclose(f);
+    return b;
+}
+
 static int read_manifest(const char *file, Manifest *m) {
     FILE *f = fopen(file, "rb");
     if (!f) return 0;
@@ -83,13 +97,16 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(cmd, "load") && argc >= 5) {
+        if (getenv("TEST_GAME")) mod_game_file_hook = game_file;   /* (the game's files: banks the corrections copy) */
         HostIndex *h = malloc(sizeof *h);
         if (!host_index_read(cache, strtoull(argv[3], NULL, 16), h)) { printf("none\n"); return 0; }
         ModList *own = NULL;
         if (argc > 5) { own = &own_list; mod_scan(own, argv[5]); }
         ModArcFile *files;
         int n = mod_room_load_list(own, h, cache, !strcmp(argv[4], "overlay") ? ROOM_OVERLAY : ROOM_MIRROR, &files);
-        for (int i = 0; i < n; i++) printf("load %s %s%s%s\n", files[i].dest, files[i].mod, files[i].dir ? " @" : "", files[i].dir ? files[i].dir : "");
+        for (int i = 0; i < n; i++)
+            if (files[i].bank_id) printf("load %s %s bank %u%s\n", files[i].dest, files[i].mod, files[i].bank_id, strstr(files[i].src, "/normalized/") ? " copy" : "");
+            else printf("load %s %s%s%s\n", files[i].dest, files[i].mod, files[i].dir ? " @" : "", files[i].dir ? files[i].dir : "");
         mod_load_free(files, n);
         return 0;
     }

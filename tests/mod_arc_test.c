@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "mod_arc.h"
+#include "mod_normalize.h"
 #include "mod_scan.h"
 
 const char *rt_data_dir = ".";
@@ -89,6 +90,11 @@ int main(int argc, char **argv) {
     static ModList l;
     if (getenv("TEST_GAME_HOOKS")) mod_body_hook = game_body, mod_game_file_hook = game_file;
     mod_scan(&l, argv[1]);
+    if (getenv("TEST_FIX_ALL"))   /* (the normalizer's Fix chosen for every enabled mod: mod_normalize.h) */
+        for (int i = 0; i < l.n; i++) {
+            char err[256];
+            if (l.mods[i].enabled && !mod_normalize_decide(&l.mods[i], l.root, VERDICT_FIX, err, sizeof err)) fprintf(stderr, "fix: %s\n", err);
+        }
     int n = mod_load_list(&l, &files);
     mod_body_hook = NULL, mod_game_file_hook = NULL;
     mod_arc_read_done();

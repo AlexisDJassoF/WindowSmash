@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "mod_manifest.h"
+#include "mod_normalize.h"
 #include "mod_sha256.h"
 
 const char *rt_data_dir = ".";
@@ -29,6 +30,11 @@ static void print(const Manifest *m) {
                 sha256_hex(m->files[x->first + k].sha, hex);
                 printf("file\t%s\t%u\t%s\n", m->files[x->first + k].path, m->files[x->first + k].size, hex);
             }
+        for (const char *line = x->plan; line && *line;) {   /* its corrections (mod-normalizer) */
+            const char *end = strchr(line, '\n');
+            printf("plan\t%.*s\n", end ? (int)(end - line) : (int)strlen(line), line);
+            line = end ? end + 1 : NULL;
+        }
     }
 }
 
@@ -40,6 +46,11 @@ int main(int argc, char **argv) {
     if (argc >= 4 && !strcmp(argv[1], "build")) {
         static ModList l;
         mod_scan(&l, argv[2]);
+        if (getenv("TEST_FIX_ALL"))   /* (Fix chosen for every enabled mod: mod_normalize.h) */
+            for (int i = 0; i < l.n; i++) {
+                char err[256];
+                if (l.mods[i].enabled) mod_normalize_decide(&l.mods[i], l.root, VERDICT_FIX, err, sizeof err);
+            }
         int lobby = 0, share = 1;
         for (int i = 4; i < argc; i++) lobby |= !strcmp(argv[i], "lobby"), share &= strcmp(argv[i], "off") != 0;
         ManiOptions o = {0x1122334455667788ull, "Alexis", lobby, share, getenv("HASH_CACHE")};

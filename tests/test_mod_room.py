@@ -33,7 +33,7 @@ class RoomTests(unittest.TestCase):
         flags = ['-O1', '-g', '-w', '-D_GNU_SOURCE', '-pthread', '-I', str(ROOT / 'runtime'), '-I', str(ROOT / 'runtime/linux/include'),
                  '-I', str(DXVK_INCLUDE / 'windows'), '-I', str(DXVK_INCLUDE / 'directx')]
         srcs = ['tests/mod_room_test.c'] + [f'runtime/{f}' for f in ('mod_room.c', 'mod_cache.c', 'mod_fetch.c', 'mod_sync.c', 'mod_zip.c',
-                                                                       'mod_manifest.c', 'mod_sha256.c', 'mod_scan.c', 'mod_menu.c', 'mod_roster.c', 'mod_recovery.c', 'net_menu.c')]
+                                                                       'mod_manifest.c', 'mod_sha256.c', 'mod_scan.c', 'mod_normalize.c', 'mod_menu.c', 'mod_roster.c', 'mod_recovery.c', 'net_menu.c')]
         r = subprocess.run([CC, *flags, *[str(ROOT / s) for s in srcs], '-lm', '-o', str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
             raise AssertionError(f'compiling the test failed:\n{r.stdout}{r.stderr}')

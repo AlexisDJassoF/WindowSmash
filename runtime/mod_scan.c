@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #include "mod_scan.h"
 #include "mod_arc.h"
+#include "mod_normalize.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -636,6 +637,7 @@ static void classify(ModInfo *m) {
         if (c < MOD_COLORS) m->colors |= 1u << c;
         else m->high_colors = 1;
     }
+    m->all_colors = m->colors;
 }
 
 /* windowsmash.toml's entries for the mods in the list */
@@ -672,7 +674,12 @@ static void read_slots(ModList *l) {
         if (sscanf(line, "%63[^.].%15[^ =] = \"%15[^\"]\"", f, from, to) != 3) continue;
         int a, b;
         ModInfo *m = &l->mods[cur];
-        if (!is_color(from, strlen(from), &a) || !is_color(to, strlen(to), &b) || a >= MOD_COLORS) continue;
+        if (!is_color(from, strlen(from), &a) || a >= MOD_COLORS) continue;
+        if (!strcmp(to, "off")) {   /* palutena.c03 = "off": that color left out */
+            if (!strcmp(f, l->mods[cur].fighter)) l->mods[cur].off |= 1u << a;
+            continue;
+        }
+        if (!is_color(to, strlen(to), &b)) continue;
         if (b >= MOD_COLORS) { fprintf(stderr, "[mods] %s: %s.%s = \"%s\": only c00-c07; left where it is\n", m->key, f, from, to); continue; }
         if (strcmp(f, m->fighter)) continue;
         if (m->from_name) {   /* (the file wins over the name: its colors, not share = false alone) */
@@ -682,6 +689,20 @@ static void read_slots(ModList *l) {
         m->to[a] = (signed char)b;
     }
     fclose(fp);
+    for (int i = 0; i < l->n; i++) {   /* (the colors off are not its colors any more: moves, places and conflicts go by the rest) */
+        ModInfo *m = &l->mods[i];
+        m->off &= m->all_colors;
+        m->colors = m->all_colors & ~m->off;
+        for (int c = 0; c < MOD_COLORS; c++) if (m->off & 1u << c) m->to[c] = -1;
+    }
+}
+
+int mod_path_off(const ModInfo *m, const char *path) {
+    if (!m->off) return 0;
+    char f[64];
+    int c;
+    if (mod_path_color(path, f, sizeof f, &c)) return !strcmp(f, m->fighter) && c < MOD_COLORS && (m->off & 1u << c);
+    return mod_path_fighter(path, f, sizeof f) && !strcmp(f, m->fighter);
 }
 
 /* Which files of each enabled mod a mod before it already replaces */
@@ -701,6 +722,7 @@ static void find_conflicts(ModList *l) {
         if (!m->enabled) continue;
         for (int k = 0; k < m->npaths; k++) {
             char dest[2048];
+            if (mod_path_off(m, m->paths[k])) continue;
             mod_dest_path(m, m->paths[k], dest, sizeof dest);
             unsigned long h = 5381;
             for (const char *c = dest; *c; c++) h = h * 33 + (unsigned char)*c;
@@ -1086,6 +1108,7 @@ static void moved_textures(const ModList *l, const ModInfo *m, ModArcFile **v, i
                 *v = q;
             }
             ModArcFile *x = &(*v)[*n];
+            memset(x, 0, sizeof *x);
             x->dest = strdup(dest), x->src = strdup(file), x->mod = strdup(m->key), x->dir = strdup(dir);
             if (!x->dest || !x->src || !x->mod || !x->dir) { free(x->dest); free(x->src); free(x->mod); free(x->dir); break; }
             x->size = (uint64_t)st.st_size;
@@ -1103,6 +1126,10 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
     ModArcFile *v = NULL;
     for (int i = 0; i < l->n; i++) {
         if (!l->mods[i].enabled) continue;
+        if (l->mods[i].all_colors && !l->mods[i].colors) {   /* (every color off: as if disabled) */
+            fprintf(stderr, "[mods] %s: every color left out; not loaded\n", l->mods[i].key);
+            continue;
+        }
         ModInfo own = l->mods[i];   /* (a copy: its move may be undone for this load) */
         const ModInfo *m = &own;
         int bad = other_body(m);
@@ -1113,9 +1140,34 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
         }
         NewFile *nf;
         int nnf = read_new_files(l, m, &nf);
-        for (int k = 0; k < m->npaths; k++) {
-            const char *p = m->paths[k];
+        /* the normalizer's corrections, when Fix was chosen for it (mod_normalize.h): its paths hidden or
+         * served elsewhere, its banks with an ID of its own, the files it adds */
+        uint64_t mh = mod_content_hash(m, l->root);
+        ModReport plan;
+        char pdir[2300] = "";
+        int planned = mod_plan_get(m, l->root, mh, &plan, pdir, sizeof pdir);
+        for (int k = 0; k < m->npaths + (planned ? plan.n : 0); k++) {
+            const char *p;
+            int own_bank = 0, added = k >= m->npaths, hidden = 0;
+            char added_src[4096] = "";
+            if (!added) {
+                p = m->paths[k];
+                for (int x = 0; planned && x < plan.n; x++) {
+                    const ModFinding *y = &plan.v[x];
+                    if (y->file != k) continue;
+                    if (y->fix == NFIX_HIDE) hidden = 1;
+                    else if (y->fix == NFIX_RENAME && y->served[0]) p = y->served;
+                    else if (y->fix == NFIX_REPLACE) own_bank = 1;
+                }
+                if (hidden) continue;
+            } else {
+                const ModFinding *y = &plan.v[k - m->npaths];
+                if (y->fix != NFIX_ADD || !y->served[0]) continue;
+                p = y->served, own_bank = 1;
+                snprintf(added_src, sizeof added_src, "%s/%s", pdir, y->served);
+            }
             if (!strncmp(p, "stream;", 7) || !strncmp(p, "stream:", 7)) continue;
+            if (mod_path_off(m, p)) continue;
             char dest[2048], src[4096], dir[1100] = "";
             mod_dest_path(m, p, dest, sizeof dest);
             for (int x = 0; x < nnf && !*dir; x++)
@@ -1126,8 +1178,11 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
                     dir[strlen(dir) > 2 ? strlen(dir) - 2 : 0] = 0;
                 }
             if (!*dir && strcmp(dest, p)) moved_dir(dest, dir, sizeof dir);
-            snprintf(src, sizeof src, "%s/%s/%s", l->root, m->dir, m->real[k]);
-            moved_prc(l, m, p, src, sizeof src);
+            if (added) snprintf(src, sizeof src, "%s", added_src);
+            else {
+                snprintf(src, sizeof src, "%s/%s/%s", l->root, m->dir, m->real[k]);
+                moved_prc(l, m, p, src, sizeof src);
+            }
             struct stat st;
             if (stat(src, &st) || !S_ISREG(st.st_mode)) continue;
             if (!st.st_size) {   /* (an unfinished download: an empty file would replace the game's) */
@@ -1140,12 +1195,15 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
                 v = q;
             }
             ModArcFile *f = &v[n];
+            memset(f, 0, sizeof *f);
             f->dest = strdup(dest), f->src = strdup(src), f->mod = strdup(m->key), f->dir = *dir ? strdup(dir) : NULL;
             if (!f->dest || !f->src || !f->mod || (*dir && !f->dir)) { free(f->dest); free(f->src); free(f->mod); free(f->dir); break; }
+            f->mod_hash = mh, f->bank_id = own_bank;   /* (1: one of its own wanted; the ID is given below) */
             f->size = (uint64_t)st.st_size;
             f->mtime = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
             n++;
         }
+        if (planned) mod_report_free(&plan);
         moved_textures(l, m, &v, &n, &cap);
         for (int x = 0; x < nnf; x++) free(nf[x].path), free(nf[x].dir);
         free(nf);
@@ -1162,9 +1220,63 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
         }
         v[w++] = v[i];
     }
+    w = mod_load_audio_pairs(v, w);
+    mod_load_bank_ids(v, w);
     qsort(v, (size_t)w, sizeof *v, by_dest_name);
     *out = v;
     return w;
+}
+
+/* A fighter's sound served at dest (sound/bank/fighter_voice/vc_..., sound/bank/fighter/se_...): the length
+ * of its name without the extension, and 1 its samples (.nus3audio) or 2 its bank (.nus3bank); 0 not one */
+static int sound_half(const char *dest, size_t *base) {
+    if (strncmp(dest, "sound/bank/fighter_voice/vc_", 28) && strncmp(dest, "sound/bank/fighter/se_", 22)) return 0;
+    size_t l = strlen(dest);
+    if (l > 10 && !strcmp(dest + l - 10, ".nus3audio")) { *base = l - 10; return 1; }
+    if (l > 9 && !strcmp(dest + l - 9, ".nus3bank")) { *base = l - 9; return 2; }
+    return 0;
+}
+
+int mod_load_audio_pairs(ModArcFile *v, int w) {
+    /* each color's sound whole (mod-normalizer, mod-encapsulation): its samples and its bank from one mod,
+     * or both the game's - the samples of one mod with another's bank (the bank says where each sound is
+     * in the samples) play the wrong sounds, or none */
+    unsigned char *gone = calloc((size_t)(w ? w : 1), 1);
+    if (!gone) return w;
+    for (int i = 0; i < w; i++) {
+        size_t bi, bj;
+        if (sound_half(v[i].dest, &bi) != 1) continue;
+        for (int j = 0; j < w; j++) {
+            if (sound_half(v[j].dest, &bj) != 2 || bi != bj || strncmp(v[i].dest, v[j].dest, bi)) continue;
+            if (!strcmp(v[i].mod, v[j].mod)) break;
+            fprintf(stderr, "[mods] %s and %s: %.*s's samples are %s's and its bank %s's; neither is loaded (the game's sound stays)\n",
+                    v[i].mod, v[j].mod, (int)bi, v[i].dest, v[i].mod, v[j].mod);
+            gone[i] = gone[j] = 1;
+            break;
+        }
+    }
+    int k = 0;
+    for (int i = 0; i < w; i++) {
+        if (gone[i]) { free(v[i].dest); free(v[i].src); free(v[i].mod); free(v[i].dir); continue; }
+        v[k++] = v[i];
+    }
+    free(gone);
+    return k;
+}
+
+void mod_load_bank_ids(ModArcFile *v, int w) {
+    /* the banks of a mod's own: an ID each, from its mod and path, the next free one if another took it
+     * (in the list's order: the conflicts'). None of the game's is that high (mod-normalizer design, §10). */
+    for (int i = 0; i < w; i++) {
+        if (!v[i].bank_id) continue;
+        uint32_t id = normalize_bank_id(v[i].mod_hash, v[i].dest);
+        for (int tries = 0, taken = 1; taken && tries < 65536; tries++) {
+            taken = 0;
+            for (int j = 0; j < i && !taken; j++) taken = v[j].bank_id == id;   /* (the ones before: given already) */
+            if (taken) id = id + 1 < 65536 ? id + 1 : NORMALIZE_ID_BASE;
+        }
+        v[i].bank_id = id;
+    }
 }
 
 void mod_load_free(ModArcFile *files, int n) {
@@ -1305,32 +1417,46 @@ int mod_move(ModList *l, int i, int delta, char *err, size_t n) {
     return 1;
 }
 
+int mod_set_slot_off(ModList *l, int i, int c, int off, char *err, size_t n) {
+    if (i < 0 || i >= l->n) { snprintf(err, n, "No mod selected"); return 0; }
+    ModInfo *m = &l->mods[i];
+    if (c < 0 || c >= MOD_COLORS || !(m->all_colors & 1u << c)) { snprintf(err, n, "The mod has no color %d", c + 1); return 0; }
+    if (!!(m->off & 1u << c) == !!off) return 1;
+    if (off) m->off |= 1u << c, m->to[c] = -1;
+    else m->off &= ~(1u << c);
+    if (!mod_slots_save(l)) { snprintf(err, n, "Cannot write %s", SLOTS_FILE); return 0; }
+    fprintf(stderr, "[mods] %s: color %d %s\n", m->key, c + 1, off ? "left out" : "taken back");
+    rescan_keep(l);
+    return 1;
+}
+
 int mod_slots_save(const ModList *l) {
     char file[1024], tmp[1100];
     snprintf(file, sizeof file, "%s/" SLOTS_FILE, l->root);
     snprintf(tmp, sizeof tmp, "%s.new", file);
     int any = 0;
     for (int i = 0; i < l->n; i++) {
-        any |= l->mods[i].no_share;
+        any |= l->mods[i].no_share || l->mods[i].off;
         for (int c = 0; c < MOD_COLORS; c++) any |= l->mods[i].to[c] >= 0 && !l->mods[i].from_name;
     }
     if (!any) { unlink(file); return 1; }
     FILE *fp = fopen(tmp, "wb");
     if (!fp) return 0;
     fprintf(fp, "# WindowSmash: the color each mod is loaded into (the start-up menu's Mods page writes this).\n"
-                "# [mod.\"<its folder, without the dot>\"]  <fighter>.c0X = \"c0Y\"\n"
+                "# [mod.\"<its folder, without the dot>\"]  <fighter>.c0X = \"c0Y\" (moved) or \"off\" (left out)\n"
                 "# share = false: not given to those who join a room you host.\n");
     for (int i = 0; i < l->n; i++) {
         const ModInfo *m = &l->mods[i];
-        int has = 0;
+        int has = m->off != 0, named = m->from_name && !m->off;   /* (with colors off, a move from the name is written too) */
         for (int c = 0; c < MOD_COLORS; c++) has |= m->to[c] >= 0 && !m->from_name;
         if (!has && !m->no_share) continue;
         fprintf(fp, "\n[mod.\"");
         for (const char *p = m->key; *p; p++) { if (*p == '"' || *p == '\\') fputc('\\', fp); fputc(*p, fp); }
         fprintf(fp, "\"]\n");
         if (m->no_share) fprintf(fp, "share = false\n");
-        for (int c = 0; c < MOD_COLORS && !m->from_name; c++)
-            if (m->to[c] >= 0) fprintf(fp, "%s.c%02d = \"c%02d\"\n", m->fighter, c, m->to[c]);
+        for (int c = 0; c < MOD_COLORS && !named; c++)
+            if (m->off & 1u << c) fprintf(fp, "%s.c%02d = \"off\"\n", m->fighter, c);
+            else if (m->to[c] >= 0) fprintf(fp, "%s.c%02d = \"c%02d\"\n", m->fighter, c, m->to[c]);
     }
     int ok = !ferror(fp);
     ok &= fclose(fp) == 0;
@@ -1379,6 +1505,10 @@ int mod_set_shared(ModList *l, int i, int on, char *err, size_t n) { (void)l; (v
 int mod_slots_save(const ModList *l) { (void)l; return 0; }
 int mod_load_list(const ModList *l, ModArcFile **out) { (void)l; *out = NULL; return 0; }
 void mod_load_free(ModArcFile *files, int n) { (void)n; free(files); }
+void mod_load_bank_ids(ModArcFile *v, int w) { (void)v; (void)w; }
+int mod_load_audio_pairs(ModArcFile *v, int w) { (void)v; return w; }
+int mod_set_slot_off(ModList *l, int i, int c, int off, char *err, size_t n) { (void)l; (void)i; (void)c; (void)off; snprintf(err, n, "Not on Windows"); return 0; }
+int mod_path_off(const ModInfo *m, const char *path) { (void)m; (void)path; return 0; }
 #endif
 
 int mod_gameplay_warning(const ModList *l, char *out, size_t n) {

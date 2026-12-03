@@ -30,7 +30,7 @@ class SyncTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='mod-sync-test-')
         cls.exe = Path(cls.temp.name) / 'mod_sync_test'
         srcs = ['tests/mod_sync_test.c', 'runtime/mod_sync.c', 'runtime/mod_fetch.c', 'runtime/mod_zip.c', 'runtime/mod_manifest.c',
-                'runtime/mod_sha256.c', 'runtime/mod_scan.c']
+                'runtime/mod_sha256.c', 'runtime/mod_scan.c', 'runtime/mod_normalize.c']
         r = subprocess.run([CC, '-O1', '-g', '-w', '-D_GNU_SOURCE', '-pthread', '-I', str(ROOT / 'runtime'), *[str(ROOT / s) for s in srcs],
                             '-o', str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
@@ -230,7 +230,7 @@ class InflateTests(unittest.TestCase):
                            ' if (!mod_inflate(in, n, out, want)) { puts("bad"); return 0; } fwrite(out, 1, want, stdout); return 0; }\n')
             exe = Path(d) / 't'
             (Path(d) / 'rt.c').write_text('const char *rt_data_dir = ".";\n')   # (mod_scan.c's)
-            srcs = ['runtime/mod_zip.c', 'runtime/mod_sha256.c', 'runtime/mod_fetch.c', 'runtime/mod_sync.c', 'runtime/mod_manifest.c', 'runtime/mod_scan.c']
+            srcs = ['runtime/mod_zip.c', 'runtime/mod_sha256.c', 'runtime/mod_fetch.c', 'runtime/mod_sync.c', 'runtime/mod_manifest.c', 'runtime/mod_scan.c', 'runtime/mod_normalize.c']
             r = subprocess.run([CC, '-O1', '-w', '-D_GNU_SOURCE', '-pthread', '-I', str(ROOT / 'runtime'), str(src), str(Path(d) / 'rt.c'),
                                 *[str(ROOT / x) for x in srcs], '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)

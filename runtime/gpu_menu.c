@@ -250,6 +250,15 @@ static void mod_keys(const char **del, const char **mv, const char **folder, con
     }
 }
 
+static const char *review_key(void) {   /* the Mods page's check (MENU_REVIEW): a pad's Select button, N */
+    switch (menu_device) {
+    case MENU_PAD_XBOX: return "View";
+    case MENU_PAD_PS: return "Create";
+    case MENU_PAD_NINTENDO: return "-";
+    default: return "N";
+    }
+}
+
 /* ---- starting again ------------------------------------------------------------------------ */
 volatile int menu_prestart, menu_back, menu_back_hold;
 
@@ -586,6 +595,7 @@ void menu_run(void) {
     static ModMenu mm;
     char mods_root[512];
     mod_body_hook = mod_arc_game_body;   /* (a move only to colors of the same body: the game's data.arc says) */
+    mod_game_file_hook = mod_arc_game_file;   /* (the normalizer's checks: the game's sound banks) */
     mod_scan(&ml, mod_root(mods_root, sizeof mods_root));
     mod_menu_init(&mm, &ml);
     char rec_dir[1100];
@@ -595,6 +605,10 @@ void menu_run(void) {
         m.touched = 1;   /* (no countdown) */
         rec->safe = safe;
         mod_menu_recovery(&mm, rec, rec_dir);
+    }
+    if (mod_menu_normalize(&mm)) {   /* (a mod with something to fix and nothing chosen: its question, on the Mods page, no countdown) */
+        m.touched = 1;
+        page = P_MODS;
     }
     unsigned long long mods_opened = mods_print(&ml);
     static MenuRect mrects[MOD_MAX + MENU_HOSTS + 3];
@@ -650,7 +664,7 @@ void menu_run(void) {
                     }
                 continue;
             }
-            if ((ev == MENU_DELETE || ev == MENU_FOLDER || ev == MENU_MOVE || ev == MENU_SHARE) && page != P_MODS) continue;
+            if ((ev == MENU_DELETE || ev == MENU_FOLDER || ev == MENU_MOVE || ev == MENU_SHARE || ev == MENU_REVIEW) && page != P_MODS) continue;
             if (ev == MENU_CLICK) {
                 int tab = page == P_DISPLAY ? title_click(rects, ROWS, (float)in.x, (float)in.y)
                         : page == P_NETWORK ? title_click(nrects, NROWS, (float)in.x, (float)in.y)
@@ -793,7 +807,7 @@ void menu_run(void) {
             }
             const char *del, *mv, *folder, *share;
             mod_keys(&del, &mv, &folder, &share);
-            const char *keys[6] = {accept, del, mv, folder, back, share};
+            const char *keys[7] = {accept, del, mv, folder, back, share, review_key()};
             int rows = mod_menu_rows(&mm);
             static char mlabels[MOD_MAX + MENU_HOSTS + 3][40], mvalues[MOD_MAX + MENU_HOSTS + 2][2048], mdetail[4096];
             const char *labels[MOD_MAX + MENU_HOSTS + 3], *vp[MOD_MAX + MENU_HOSTS + 3];
@@ -809,14 +823,16 @@ void menu_run(void) {
             char to_grid[40] = "";   /* (a tile's page: back to the grid) */
             if (!grid) snprintf(to_grid, sizeof to_grid, "\t%s=grid", back);
             if (mm.dialog == 2) snprintf(footer, sizeof footer, "%s=choose\t%s=ignore", accept, back);
+            else if (mm.dialog == 3) snprintf(footer, sizeof footer, "%s=choose\t%s=as %s, this time", accept, back, mm.norm_summary ? "they are" : "it is");
             else if (mm.dialog) snprintf(footer, sizeof footer, "%s=choose\t%s=cancel", accept, back);
-            else if (mm.moving) snprintf(footer, sizeof footer, "%s=choose the color\t%s=place it\t%s=cancel", menu_device == MENU_KEYS ? "< >" : "D-pad", accept, back);
+            else if (mm.moving) snprintf(footer, sizeof footer, "%s=choose the color\t%s=one of its colors\t%s=leave out / take back\t%s=place it\t%s=cancel",
+                                         menu_device == MENU_KEYS ? "< >" : "D-pad", menu_device == MENU_KEYS ? "Up Down" : "Up/Down", del, accept, back);
             else if (mm.note[0]) snprintf(footer, sizeof footer, "%s\t%s=open the folder%s\t%s=play", mm.note, folder, to_grid, start);
             else if (grid && m.touched)
                 snprintf(footer, sizeof footer, "%s%s=open\t%s=open the folder\t%s=play", menu_device == MENU_KEYS ? "" : "Stick=move\t", accept, folder, start);
             else if (m.touched) snprintf(footer, sizeof footer, "Changes apply when you play\t%s=open the folder%s\t%s=play", folder, to_grid, start);
             if (mm.dialog) {
-                char q[400];
+                char q[1400];
                 mod_menu_dialog_text(&mm, q, sizeof q);
                 overlay_menu_dialog(q, mm.dialog_sel);
             }

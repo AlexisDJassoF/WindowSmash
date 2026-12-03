@@ -34,6 +34,7 @@ void overlay_menu_pictures(int (*pic)(const char *, unsigned *, unsigned *, int 
 int menu_pic(const char *key, unsigned *w, unsigned *h, int *failed) { (void)key; *w = *h = 0; *failed = 1; return 0; }
 void menu_pics_stop(void) {}
 uint64_t mod_arc_game_body(const char *fighter, int color) { (void)fighter; (void)color; return 0; }
+void *mod_arc_game_file(const char *path, uint64_t *size) { (void)path; *size = 0; return NULL; }
 void mod_arc_game_done(void) {}
 struct RoomView;
 void overlay_menu_room(const struct RoomView *v) { (void)v; }

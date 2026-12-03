@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "gpu_menu.h"
+#include "mod_normalize.h"
 
 void mod_ascii(const char *s, char *out, unsigned n) {
     /* UTF-8's Latin-1 letters (U+00C0..U+00FF), their accents dropped */
@@ -61,9 +62,29 @@ static void mark(RosterSum *s, char kind, const char *why) {   /* (the first rea
     mod_ascii(why, s->why, sizeof s->why);
 }
 
+/* Each mod's check (the normalizer: its report, kept for its files' hash, and what was chosen) */
+static void norm_refresh(ModMenu *m) {
+    memset(m->norm, 0, sizeof m->norm);
+    memset(m->norm_fix, 0, sizeof m->norm_fix);
+    memset(m->norm_warn, 0, sizeof m->norm_warn);
+    if (!m->norm_on) return;
+    for (int i = 0; i < m->l->n && i < MOD_MAX; i++) {
+        const ModInfo *x = &m->l->mods[i];
+        uint64_t h = mod_content_hash(x, m->l->root);
+        ModReport r;
+        if (!mod_report_get(x, m->l->root, h, &r)) continue;
+        m->norm_fix[i] = (unsigned short)r.fixable, m->norm_warn[i] = (unsigned short)r.warnings;
+        mod_report_free(&r);
+        if (!m->norm_fix[i] && !m->norm_warn[i]) continue;
+        int v = mod_verdict_get(m->l->root, h);
+        m->norm[i] = v == VERDICT_FIX ? NORM_FIXED : v == VERDICT_KEEP ? NORM_KEPT : NORM_PENDING;
+    }
+}
+
 /* The tiles' mods counted, the page's items listed again: after the folder is read (any action) */
 static void regroup(ModMenu *m) {
     const ModList *l = m->l;
+    norm_refresh(m);
     memset(m->sum, 0, sizeof m->sum);
     for (int i = 0; i < l->n; i++) m->tile_of[i] = (unsigned char)mod_roster_of(&l->mods[i]);
     for (int i = 0; i < l->n; i++) {
@@ -87,6 +108,7 @@ static void regroup(ModMenu *m) {
         if (x->has_stream) { snprintf(why, sizeof why, "%s has music (stream:), not supported yet", x->name); mark(s, '!', why); }
         if (x->has_config) { snprintf(why, sizeof why, "%s has a config.json", x->name); mark(s, '!', why); }
         if (x->conflicts) { snprintf(why, sizeof why, "%s has files %s also has", x->name, x->conflict_with); mark(s, '!', why); }
+        if (m->norm[i] == NORM_PENDING) { snprintf(why, sizeof why, "%s: its check has something to choose", x->name); mark(s, '!', why); }
     }
     for (int k = 0; k < m->nhosts; k++) {   /* (the rooms' mods: in Other, enabled while this start uses them) */
         if (m->in_use == m->hosts[k].host_id) m->sum[ROSTER_OTHER].on++;
@@ -307,7 +329,15 @@ static void act_last_good(ModMenu *m) {   /* the mods enabled since the last sta
     say(m, bad != 0, text);
 }
 
+static int recovery_choice(ModMenu *m, int ev);
+static int norm_open(ModMenu *m);
 static int recovery_event(ModMenu *m, int ev) {
+    int r = recovery_choice(m, ev);
+    if (!m->dialog && m->norm_at < m->norm_n && r != MOD_EV_NO_MODS) { regroup(m); norm_open(m); }   /* (the normalizer's questions after it) */
+    return r;
+}
+
+static int recovery_choice(ModMenu *m, int ev) {
     switch (ev) {
     case MENU_UP: case MENU_LEFT: m->dialog_sel = (m->dialog_sel + m->nrec_opts - 1) % m->nrec_opts; return MOD_EV_NONE;
     case MENU_DOWN: case MENU_RIGHT: m->dialog_sel = (m->dialog_sel + 1) % m->nrec_opts; return MOD_EV_NONE;
@@ -332,6 +362,228 @@ static int recovery_event(ModMenu *m, int ev) {
     case REC_OPT_NO_MODS: say(m, 0, "This start goes without mods - they stay as they are"); return MOD_EV_NO_MODS;
     }
     return MOD_EV_NONE;
+}
+
+/* ---- the colors a mod loads (mod_set_slot_off): while moving, up/down choose, X toggles ------------ */
+static int slot_step(const ModInfo *x, int from, int step) {   /* the mod's next own color (any, left out or not) */
+    for (int k = 1; k <= MOD_COLORS; k++) {
+        int c = ((from + step * k) % MOD_COLORS + MOD_COLORS) % MOD_COLORS;
+        if (x->all_colors & 1u << c) return c;
+    }
+    return from;
+}
+
+static void act_slot(ModMenu *m) {
+    ModInfo *x = selected(m);
+    if (!x) return;
+    int c = m->slot_at, off = !(x->off & 1u << c);
+    char err[200], text[200];
+    if (!(x->all_colors & 1u << c)) return;
+    if (off && !(x->colors & ~(1u << c))) { say(m, 1, "It is its only color left: disable the mod instead"); return; }
+    char key[128];
+    snprintf(key, sizeof key, "%s", x->key);
+    if (!mod_set_slot_off(m->l, m->sel, c, off, err, sizeof err)) { say(m, 1, err); return; }
+    regroup(m);
+    m->sel = mod_find(m->l, key);
+    if (m->sel < 0) { m->moving = 0; return; }
+    if (!mod_can_move(m->l, m->sel, m->delta)) m->delta = 0;   /* (the colors it keeps may not go as far) */
+    snprintf(text, sizeof text, off ? "Its color %d left out: it does not load (nor its files for every color)" : "Its color %d taken back", c + 1);
+    say(m, 0, text);
+}
+
+/* ---- the normalizer's question ---------------------------------------------------------------- */
+static void open_tile(ModMenu *m, int tile);
+
+/* "own sound bank x2, region suffix" - its report's findings of kind (fixable or warning), by rule */
+static void findings_list(const ModReport *r, int kind, char *out, unsigned n) {
+    static const char *const RULE[] = {"", "region suffix (+us_en...)", "voice of no color", "a sound bank of its own", "sounds missing",
+                                       "a damaged sound file", "files for every color", "a crowd cheer"};
+    int count[8] = {0};
+    for (int i = 0; i < r->n; i++)
+        if (r->v[i].kind == kind && r->v[i].rule > 0 && r->v[i].rule < 8) count[r->v[i].rule]++;
+    unsigned o = 0;
+    out[0] = 0;
+    for (int k = 1; k < 8 && o < n; k++)
+        if (count[k]) o += (unsigned)snprintf(out + o, n - o, "%s%s%s", o ? ", " : "", RULE[k], count[k] > 1 ? (char[8]){' ', 'x', (char)('0' + (count[k] > 9 ? 9 : count[k])), 0} : "");
+}
+
+static int norm_left(const ModMenu *m) {   /* the questions to come after this one, still to ask */
+    int k = 0;
+    for (int q = m->norm_at + 1; q < m->norm_n; q++) {
+        int i = mod_find(m->l, m->norm_q[q]);
+        k += i >= 0 && m->norm[i] == NORM_PENDING && m->l->mods[i].enabled;
+    }
+    return k;
+}
+
+/* The next question of the queue (from norm_at), its mod's page under it; 0 none left */
+static int norm_open(ModMenu *m) {
+    if (m->norm_summary && m->norm_at < m->norm_n) {   /* many to ask about: one question for them all first */
+        int fixes = 0, warns = 0;
+        for (int q = m->norm_at; q < m->norm_n; q++) {
+            int i = mod_find(m->l, m->norm_q[q]);
+            if (i < 0 || m->norm[i] != NORM_PENDING) continue;
+            if (m->norm_fix[i]) fixes++;
+            else warns++;
+        }
+        if (fixes + warns > NORM_SUMMARY) {
+            m->level = 0, m->sel = -1, m->on_button = 0;   /* (the grid under it: the tiles marked) */
+            unsigned o = (unsigned)snprintf(m->norm_text, sizeof m->norm_text, "Check your mods\t");
+            if (fixes && o < sizeof m->norm_text)
+                o += (unsigned)snprintf(m->norm_text + o, sizeof m->norm_text - o,
+                                        "%d mod%s load%s better with fixes (most often a voice bank of its own, so it does not take over the "
+                                        "fighter's other colors). The fixed files go to cache/mods; the mods' folders are not changed. ",
+                                        fixes, fixes == 1 ? "" : "s", fixes == 1 ? "s" : "");
+            if (warns && o < sizeof m->norm_text)
+                snprintf(m->norm_text + o, sizeof m->norm_text - o, "%d more %s warnings only. ", warns, warns == 1 ? "has" : "have");
+            m->nnorm_opts = 0;
+            if (fixes) m->norm_opts[m->nnorm_opts++] = NORM_OPT_SUM_FIX;
+            m->norm_opts[m->nnorm_opts++] = NORM_OPT_SUM_REVIEW;
+            m->norm_opts[m->nnorm_opts++] = NORM_OPT_SUM_KEEP;
+            m->dialog = 3, m->dialog_sel = 0;
+            return 1;
+        }
+        m->norm_summary = 0;   /* (few enough: one by one) */
+    }
+    for (; m->norm_at < m->norm_n; m->norm_at++) {
+        int i = mod_find(m->l, m->norm_q[m->norm_at]);
+        if (i < 0 || (!m->norm_review && (m->norm[i] != NORM_PENDING || !m->l->mods[i].enabled)) || m->norm[i] == NORM_NONE) continue;
+        const ModInfo *x = &m->l->mods[i];
+        open_tile(m, m->tile_of[i]);
+        m->sel = i, m->on_button = 0;
+        ModReport r;
+        if (!mod_report_get(x, m->l->root, mod_content_hash(x, m->l->root), &r)) continue;
+        char name[96], fix[300], warn[300], where[96] = "";
+        mod_ascii(x->name, name, sizeof name);
+        findings_list(&r, NF_FIXABLE, fix, sizeof fix);
+        findings_list(&r, NF_WARNING, warn, sizeof warn);
+        mod_report_free(&r);
+        if (x->fighter[0] && x->colors) snprintf(where, sizeof where, " (%s)", mod_fighter_name(x->fighter));
+        unsigned o = (unsigned)snprintf(m->norm_text, sizeof m->norm_text, "Check %s\t%s%s", m->norm_review ? "again" : "a mod", name, where);
+        if (*fix && o < sizeof m->norm_text)
+            o += (unsigned)snprintf(m->norm_text + o, sizeof m->norm_text - o, " loads better with fixes: %s. The fixed files go to cache/mods; its folder is not changed.", fix);
+        else if (o < sizeof m->norm_text) o += (unsigned)snprintf(m->norm_text + o, sizeof m->norm_text - o, ": nothing to fix.");
+        if (*warn && o < sizeof m->norm_text) o += (unsigned)snprintf(m->norm_text + o, sizeof m->norm_text - o, " Warnings: %s.", warn);
+        if (m->norm[i] == NORM_FIXED && o < sizeof m->norm_text) snprintf(m->norm_text + o, sizeof m->norm_text - o, " Now: fixed.");
+        else if (m->norm[i] == NORM_KEPT && o < sizeof m->norm_text) snprintf(m->norm_text + o, sizeof m->norm_text - o, " Now: left as it is.");
+        m->nnorm_opts = 0;
+        if (m->norm_fix[i]) m->norm_opts[m->nnorm_opts++] = NORM_OPT_FIX;
+        m->norm_opts[m->nnorm_opts++] = NORM_OPT_DISABLE;
+        m->norm_opts[m->nnorm_opts++] = NORM_OPT_KEEP;
+        if (!m->norm_review && m->norm_fix[i] && norm_left(m) >= 3) m->norm_opts[m->nnorm_opts++] = NORM_OPT_FIX_ALL;
+        m->dialog = 3;
+        m->dialog_sel = m->norm_fix[i] ? 0 : 1;   /* (Fix; else Leave as is, after Disable) */
+        return 1;
+    }
+    m->norm_n = m->norm_at = m->norm_review = 0;
+    return 0;
+}
+
+int mod_menu_normalize(ModMenu *m) {
+    m->norm_on = 1;
+    regroup(m);
+    m->norm_n = m->norm_at = m->norm_review = 0;
+    for (int i = 0; i < m->l->n && m->norm_n < MOD_MAX; i++)
+        if (m->l->mods[i].enabled && m->norm[i] == NORM_PENDING) snprintf(m->norm_q[m->norm_n++], sizeof m->norm_q[0], "%s", m->l->mods[i].key);
+    if (!m->norm_n) return 0;
+    m->norm_summary = m->norm_n > NORM_SUMMARY;
+    if (!m->dialog) norm_open(m);   /* (the recovery's first: this one after it) */
+    return 1;
+}
+
+static int norm_decide(ModMenu *m, const char *key, int verdict) {
+    int i = mod_find(m->l, key);
+    char err[200];
+    if (i < 0) return 0;
+    if (!mod_normalize_decide(&m->l->mods[i], m->l->root, verdict, err, sizeof err)) { say(m, 1, err); return 0; }
+    return 1;
+}
+
+static int norm_summary_event(ModMenu *m, int ev) {
+    if (ev == MENU_UP || ev == MENU_LEFT) { m->dialog_sel = (m->dialog_sel + m->nnorm_opts - 1) % m->nnorm_opts; return MOD_EV_NONE; }
+    if (ev == MENU_DOWN || ev == MENU_RIGHT) { m->dialog_sel = (m->dialog_sel + 1) % m->nnorm_opts; return MOD_EV_NONE; }
+    if (ev != MENU_ACCEPT && ev != MENU_BACK) return MOD_EV_NONE;
+    int opt = ev == MENU_BACK ? -1 : m->norm_opts[m->dialog_sel];
+    m->dialog = 0, m->dialog_sel = 0, m->norm_summary = 0;
+    if (opt == NORM_OPT_SUM_REVIEW) { norm_open(m); return MOD_EV_NONE; }
+    int fixed = 0, kept = 0;
+    if (opt == NORM_OPT_SUM_FIX || opt == NORM_OPT_SUM_KEEP)
+        for (int q = m->norm_at; q < m->norm_n; q++) {   /* (by name: each decision reads nothing again, but keep to keys) */
+            int i = mod_find(m->l, m->norm_q[q]);
+            if (i < 0 || m->norm[i] != NORM_PENDING) continue;
+            if (opt == NORM_OPT_SUM_FIX && m->norm_fix[i]) fixed += norm_decide(m, m->norm_q[q], VERDICT_FIX);
+            else kept += norm_decide(m, m->norm_q[q], VERDICT_KEEP);
+        }
+    char text[200];
+    if (opt < 0) snprintf(text, sizeof text, "Mods loaded as they are this time - asked again next time");
+    else if (fixed && kept) snprintf(text, sizeof text, "%d mods fixed, %d left as they are - their folders are as they were", fixed, kept);
+    else if (fixed) snprintf(text, sizeof text, "%d mods fixed - their folders are as they were", fixed);
+    else snprintf(text, sizeof text, "%d mods left as they are", kept);
+    say(m, 0, text);
+    m->norm_n = m->norm_at = m->norm_review = 0;
+    regroup(m);
+    return MOD_EV_NONE;
+}
+
+static int norm_event(ModMenu *m, int ev) {
+    if (m->norm_summary) return norm_summary_event(m, ev);
+    switch (ev) {
+    case MENU_UP: case MENU_LEFT: m->dialog_sel = (m->dialog_sel + m->nnorm_opts - 1) % m->nnorm_opts; return MOD_EV_NONE;
+    case MENU_DOWN: case MENU_RIGHT: m->dialog_sel = (m->dialog_sel + 1) % m->nnorm_opts; return MOD_EV_NONE;
+    case MENU_BACK: break;   /* (as it is this once: nothing kept, asked again next time) */
+    case MENU_ACCEPT: {
+        char key[128], name[96], text[240];
+        snprintf(key, sizeof key, "%s", m->norm_q[m->norm_at]);
+        int i = mod_find(m->l, key);
+        mod_ascii(i >= 0 ? m->l->mods[i].name : key, name, sizeof name);
+        switch (m->norm_opts[m->dialog_sel]) {
+        case NORM_OPT_FIX:
+            if (norm_decide(m, key, VERDICT_FIX)) { snprintf(text, sizeof text, "%s fixed - its folder is as it was", name); say(m, 0, text); }
+            break;
+        case NORM_OPT_KEEP:
+            if (norm_decide(m, key, VERDICT_KEEP)) { snprintf(text, sizeof text, "%s left as it is", name); say(m, 0, text); }
+            break;
+        case NORM_OPT_DISABLE: {
+            char err[200];
+            if (i >= 0 && mod_set_enabled(m->l, i, 0, err, sizeof err)) { snprintf(text, sizeof text, "%s disabled", name); say(m, 0, text); }
+            else say(m, 1, i < 0 ? "That mod is not in the folder any more" : err);
+            break;
+        }
+        case NORM_OPT_FIX_ALL: {
+            int done = 0;
+            for (int q = m->norm_at; q < m->norm_n; q++) {
+                int k = mod_find(m->l, m->norm_q[q]);
+                if (k >= 0 && m->norm[k] == NORM_PENDING && m->norm_fix[k]) done += norm_decide(m, m->norm_q[q], VERDICT_FIX);
+            }
+            snprintf(text, sizeof text, "%d mods fixed - their folders are as they were", done);
+            say(m, 0, text);
+            m->norm_at = m->norm_n;
+            break;
+        }
+        }
+        break;
+    }
+    default: return MOD_EV_NONE;
+    }
+    m->dialog = 0, m->dialog_sel = 0;
+    char key[128] = "";
+    if (m->norm_at < m->norm_n) snprintf(key, sizeof key, "%s", m->norm_q[m->norm_at]);
+    regroup(m);
+    m->norm_at++;
+    if (m->norm_review) m->norm_at = m->norm_n;
+    if (!norm_open(m)) {   /* (the last one: its page stays, it selected) */
+        int i = mod_find(m->l, key);
+        if (i >= 0) { open_tile(m, m->tile_of[i]); m->sel = i; m->on_button = 0; }
+    }
+    return MOD_EV_NONE;
+}
+
+static void norm_review(ModMenu *m, const ModInfo *x) {   /* the selected mod's question again */
+    int i = (int)(x - m->l->mods);
+    if (!m->norm_on || m->norm[i] == NORM_NONE) { say(m, 0, m->norm_on ? "Its check found nothing to fix or say" : "No check here"); return; }
+    snprintf(m->norm_q[0], sizeof m->norm_q[0], "%s", x->key);
+    m->norm_n = 1, m->norm_at = 0, m->norm_review = 1;
+    norm_open(m);
 }
 
 /* ---- the grid ------------------------------------------------------------------------------ */
@@ -440,6 +692,7 @@ void mod_menu_set_cols(ModMenu *m, int cols) {
 
 int mod_menu_event(ModMenu *m, int ev, int c) {
     if (m->dialog == 2) return recovery_event(m, ev);
+    if (m->dialog == 3) return norm_event(m, ev);
     if (m->dialog) {
         switch (ev) {
         case MENU_LEFT: case MENU_RIGHT: case MENU_UP: case MENU_DOWN: m->dialog_sel = !m->dialog_sel; break;
@@ -456,13 +709,20 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
                 if (mod_can_move(m->l, m->sel, d)) { m->delta = d; break; }
             break;
         }
+        case MENU_UP: case MENU_DOWN: {   /* (one of its colors, left out or not) */
+            const ModInfo *x = selected(m);
+            if (x) m->slot_at = slot_step(x, m->slot_at, ev == MENU_UP ? -1 : 1);
+            break;
+        }
+        case MENU_DELETE: act_slot(m); break;
         case MENU_ACCEPT: m->moving = 0; if (m->delta) act_move(m); m->delta = 0; break;
         case MENU_BACK: case MENU_MOVE: m->moving = 0; m->delta = 0; break;
         case MENU_CHAR: if (c == 'm' || c == 'M') { m->moving = 0; m->delta = 0; } break;
         }
         return MOD_EV_NONE;
     }
-    if (ev == MENU_CHAR) ev = c == 'f' || c == 'F' ? MENU_FOLDER : c == 'm' || c == 'M' ? MENU_MOVE : c == 's' || c == 'S' ? MENU_SHARE : -1;
+    if (ev == MENU_CHAR) ev = c == 'f' || c == 'F' ? MENU_FOLDER : c == 'm' || c == 'M' ? MENU_MOVE : c == 's' || c == 'S' ? MENU_SHARE :
+                              c == 'n' || c == 'N' ? MENU_REVIEW : -1;
     if (!on_page(m)) return grid_event(m, ev);
     ModInfo *x = selected(m);
     int pos = pos_of(m, m->sel), was = m->sel;
@@ -495,11 +755,13 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
         break;
     case MENU_FOLDER: return MOD_EV_OPEN_FOLDER;
     case MENU_SHARE: act_share(m); break;
+    case MENU_REVIEW: if (x) norm_review(m, x); break;
     case MENU_MOVE:
         if (!x) break;
         if (unmovable(x)) { say(m, 1, unmovable(x)); break; }
         m->moving = 1;
         m->delta = 0;
+        m->slot_at = __builtin_ctz(x->colors);
         m->note[0] = 0;
         break;
     case MENU_BACK:
@@ -552,12 +814,12 @@ int mod_menu_click_row(ModMenu *m, int row, int on_tag) {
 int mod_menu_click_action(ModMenu *m, int k) {
     if (m->dialog || !on_page(m) || k < 0) return MOD_EV_NONE;
     int ev = -1;
-    if (m->moving) ev = k == 0 ? MENU_ACCEPT : k == 1 ? MENU_BACK : -1;           /* place it here, cancel */
+    if (m->moving) ev = k == 0 ? MENU_ACCEPT : k == 1 ? MENU_BACK : k == 2 ? MENU_DELETE : -1;   /* place it here, cancel, leave out / take back */
     else if (host_of(m)) ev = k == 0 ? MENU_DELETE : -1;                           /* Delete */
     else if (!selected(m)) ev = k == 0 ? MENU_FOLDER : -1;                         /* Open the mods folder */
     else {
-        static const int ACTS[] = {MENU_ACCEPT, MENU_MOVE, MENU_SHARE, MENU_DELETE};   /* (detail's order: Enable/Disable, Move, Share, Delete) */
-        ev = k < 4 ? ACTS[k] : -1;
+        static const int ACTS[] = {MENU_ACCEPT, MENU_MOVE, MENU_SHARE, MENU_DELETE, MENU_REVIEW};   /* (detail's order: Enable/Disable, Move, Share, Delete, Check) */
+        ev = k < 5 ? ACTS[k] : -1;
     }
     if (ev < 0) return MOD_EV_NONE;
     if (ev == MENU_ACCEPT && !m->moving) m->on_button = 0;
@@ -572,7 +834,7 @@ int mod_menu_click_color(ModMenu *m, int c) {
     int want = c - list[0];   /* (all its colors together, the first one to c) */
     if (!m->moving) {
         if (unmovable(x)) { say(m, 1, unmovable(x)); return MOD_EV_NONE; }
-        m->moving = 1, m->delta = 0, m->note[0] = 0;
+        m->moving = 1, m->delta = 0, m->note[0] = 0, m->slot_at = __builtin_ctz(x->colors);
     }
     if (mod_can_move(m->l, m->sel, want)) m->delta = want;
     return MOD_EV_NONE;
@@ -623,7 +885,7 @@ static void host_card(const ModMenu *m, int k, char *v, unsigned n) {
              used ? "In use" : "Room");
 }
 
-static void host_detail(const ModMenu *m, const char *const keys[6], char *v, unsigned n) {
+static void host_detail(const ModMenu *m, const char *const keys[7], char *v, unsigned n) {
     const HostSummary *h = host_of(m);
     char name[64], when[64], size[32], change[160], use[200];
     mod_ascii(h->name, name, sizeof name);
@@ -670,7 +932,7 @@ static void card(const ModMenu *m, int i, char *v, unsigned n) {
     const ModInfo *x = &m->l->mods[i];
     char name[96], sub[200], colors[64];
     mod_ascii(x->name, name, sizeof name);
-    int warn = x->conflicts || x->high_colors || x->has_stream || x->gameplay;
+    int warn = x->conflicts || x->high_colors || x->has_stream || x->gameplay || m->norm[i] == NORM_PENDING;
     if (x->fighter[0] && x->colors) {
         colors_text(x, m->moving && i == m->sel ? m->delta : 0, colors, sizeof colors);
         snprintf(sub, sizeof sub, "%s%s - %s", mod_fighter_name(x->fighter), x->fighters > 1 ? " and others" : "", colors);
@@ -716,7 +978,7 @@ static void preview_field(const ModMenu *m, const ModInfo *x, char *out, unsigne
 /* The detail: '\22', then fields with '\t' between them - the name; E or D; the description; author
  * and version; what it changes; visual or not; notes ('|' between them, '!' first a warning); the
  * preview (preview_field); the actions' hints */
-static void detail(const ModMenu *m, const char *const keys[6], char *v, unsigned n) {
+static void detail(const ModMenu *m, const char *const keys[7], char *v, unsigned n) {
     const ModInfo *x = m->sel >= 0 && m->sel < m->l->n ? &m->l->mods[m->sel] : NULL;
     if (!x) {
         char none[80] = "No mods yet";
@@ -728,7 +990,7 @@ static void detail(const ModMenu *m, const char *const keys[6], char *v, unsigne
                  keys[3]);
         return;
     }
-    char name[96], desc[256], meta[200], what[96], change[240], notes[600], acts[200], colors[64];
+    char name[96], desc[256], meta[200], what[96], change[240], notes[1400], acts[200], colors[64];
     mod_ascii(x->name, name, sizeof name);
     mod_ascii(x->description, desc, sizeof desc);
     char a[96], ver[32];
@@ -766,10 +1028,37 @@ static void detail(const ModMenu *m, const char *const keys[6], char *v, unsigne
         int occ = mod_occupant(m->l, m->sel, m->delta);
         if (occ >= 0) { mod_ascii(m->l->mods[occ].name, other, sizeof other); NOTE("-%s is there: it takes this one's place", other); }
     }
+    if (x->off) {
+        int k = 0;
+        for (int c = 0; c < MOD_COLORS; c++) k += !!(x->off & 1u << c);
+        NOTE("-%d of its colors left out: their files, and its files for every color, do not load", k);
+    }
+    int ns = m->norm[m->sel];
+    if (ns != NORM_NONE) {   /* its check (the normalizer): what was chosen, then each finding */
+        int fx = m->norm_fix[m->sel], wn = m->norm_warn[m->sel];
+        if (ns == NORM_PENDING) NOTE("!Check: %d fix%s, %d warning%s - not chosen yet (%s)", fx, fx == 1 ? "" : "es", wn, wn == 1 ? "" : "s", keys[6]);
+        else if (ns == NORM_FIXED) NOTE("-Check: fixed (%d fix%s; the fixed files in cache/mods)", fx, fx == 1 ? "" : "es");
+        else NOTE("-Check: left as it is (%d fix%s not used)", fx, fx == 1 ? "" : "es");
+        ModReport r;
+        if (mod_report_get(x, m->l->root, mod_content_hash(x, m->l->root), &r)) {
+            int shown = 0;
+            for (int k = 0; k < r.n && shown < 4; k++) {
+                if (r.v[k].kind == NF_APPLIED) continue;
+                char t[200];
+                mod_ascii(r.v[k].text, t, sizeof t);
+                NOTE("%c%s", r.v[k].kind == NF_WARNING ? '!' : '-', t);
+                shown++;
+            }
+            mod_report_free(&r);
+        }
+    }
 #undef NOTE
-    if (m->moving) snprintf(acts, sizeof acts, "%s=place it here\t%s=cancel", keys[0], keys[4]);
-    else snprintf(acts, sizeof acts, "%s=%s\t%s=Move\t%s=%s\t%s=Delete", keys[0], x->enabled ? "Disable" : "Enable", keys[2], keys[5],
-                  x->no_share ? "Share" : "Don't share", keys[1]);
+    if (m->moving && x->all_colors & (x->all_colors - 1))   /* (several colors: one can be left out) */
+        snprintf(acts, sizeof acts, "%s=place it here\t%s=cancel\t%s=%s color %d", keys[0], keys[4], keys[1],
+                 x->off & 1u << m->slot_at ? "take back" : "leave out", m->slot_at + 1);
+    else if (m->moving) snprintf(acts, sizeof acts, "%s=place it here\t%s=cancel", keys[0], keys[4]);
+    else snprintf(acts, sizeof acts, "%s=%s\t%s=Move\t%s=%s\t%s=Delete%s%s%s", keys[0], x->enabled ? "Disable" : "Enable", keys[2], keys[5],
+                  x->no_share ? "Share" : "Don't share", keys[1], ns != NORM_NONE ? "\t" : "", ns != NORM_NONE ? keys[6] : "", ns != NORM_NONE ? "=Check" : "");
     char preview[1400];
     preview_field(m, x, preview, sizeof preview);
     snprintf(v, n, "\22%s\t%c\t%s\t%s\t%s\t%s\t%s\t%s\t%s", name, x->enabled ? 'E' : 'D', desc, meta, change,
@@ -833,7 +1122,18 @@ static void colors_row(const ModMenu *m, char *v, unsigned n) {
     for (int c = 0; c < MOD_COLORS; c++)
         row[c] = mine & 1u << c ? (others[c] ? 'W' : 'M') : others[c] > 1 ? 's' : others[c] ? 'o' : '.';
     row[MOD_COLORS] = 0;
-    unsigned o = (unsigned)snprintf(v, n, "\24%s|%s|%d|%s", mod_fighter_name(f), row, m->moving, pic_name(f));
+    int cursor = -1;   /* (while moving a mod of several colors: the one up/down chose, where it is) */
+    if (x && x->fighters == 1 && !strcmp(x->fighter, f)) {
+        for (int c = 0; c < MOD_COLORS; c++)   /* (its colors left out: x where they are, if nothing of its is there) */
+            if (x->off & 1u << c && row[c] != 'M' && row[c] != 'W') row[c] = 'x';
+        if (m->moving && x->all_colors & (x->all_colors - 1) && x->all_colors & 1u << m->slot_at) {
+            cursor = x->off & 1u << m->slot_at ? m->slot_at : mod_color_to(x, m->slot_at) + m->delta;
+            if (cursor >= MOD_COLORS) cursor = -1;
+        }
+    }
+    unsigned o = (unsigned)snprintf(v, n, "\24%s|%s|%d", mod_fighter_name(f), row, m->moving);
+    if (cursor >= 0) o += (unsigned)snprintf(v + o, n - o, ":%d", cursor);
+    o += (unsigned)snprintf(v + o, n - o, "|%s", pic_name(f));
     for (int c = 0; c < MOD_COLORS && o < n; c++) {   /* each color's icon: an enabled mod's own there (the selected one's first) */
         char key[600] = "";
         if (x && x->fighters == 1 && !strcmp(x->fighter, f) && !m->moving) mod_picture(m, x, 2, c, key, sizeof key);
@@ -845,7 +1145,7 @@ static void colors_row(const ModMenu *m, char *v, unsigned n) {
     }
 }
 
-void mod_menu_row(const ModMenu *m, int row, const char *const keys[6], char *label, unsigned ln, char *value, unsigned vn) {
+void mod_menu_row(const ModMenu *m, int row, const char *const keys[7], char *label, unsigned ln, char *value, unsigned vn) {
     label[0] = value[0] = 0;
     if (row == mod_menu_button_row(m)) { snprintf(label, ln, "Open Mods Folder"); return; }
     if (!on_page(m)) { if (row == 0) grid_row(m, value, vn); return; }
@@ -905,6 +1205,15 @@ static void recovery_text(const ModMenu *m, char *out, unsigned n) {
 void mod_menu_dialog_text(const ModMenu *m, char *out, unsigned n) {
     char name[96];
     if (m->dialog == 2) { recovery_text(m, out, n); return; }
+    if (m->dialog == 3) {
+        static const char *const OPT[] = {"Fix", "Disable", "Leave as is", "Fix all", "Fix all", "Review one by one", "Leave all as is"};
+        unsigned o = (unsigned)snprintf(out, n, "%s\t", m->norm_text);
+        for (int k = 0; k < m->nnorm_opts && o < n; k++) {
+            if (m->norm_opts[k] == NORM_OPT_FIX_ALL) o += (unsigned)snprintf(out + o, n - o, "%sFix all %d left", k ? "|" : "", norm_left(m) + 1);
+            else o += (unsigned)snprintf(out + o, n - o, "%s%s", k ? "|" : "", OPT[m->norm_opts[k]]);
+        }
+        return;
+    }
     if (host_of(m)) {
         mod_ascii(host_of(m)->name, name, sizeof name);
         snprintf(out, n, "Delete room mods\tDelete the mods kept from %s's room? They are downloaded again if you join it and agree.\tCancel|Delete", name);

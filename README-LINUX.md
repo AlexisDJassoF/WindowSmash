@@ -307,9 +307,10 @@ a preview split corner to corner (the game's portrait and the mod's), what it ch
 | :--- | :--- | :--- |
 | Enter | A | Enable or disable the mod (its folder gets or loses a `.` in front) |
 | Del | X | Delete the mod's folder, after asking (Cancel is chosen first) |
-| M | RT / R2 / ZR | Move it to another of the fighter's colors: left/right, then A to place it |
+| M | RT / R2 / ZR | Move it to another of the fighter's colors: left/right, then A to place it. Up/down and X there leave one of its colors out ([Colors](#colors)) |
 | S | LT / L2 / ZL | Share it, or not, in the rooms you host ([Mods in a room](NETPLAY.md#mods-in-a-room)) |
 | F | Y | Open the `mods/` folder |
+| N | View / Create / − | Its check again: fix it or leave it as it is ([Checking a mod](#checking-a-mod)) |
 | Left / Right | D-pad | The preview's other colors, when the mod has several |
 | Esc, right click | B | Back to the grid |
 
@@ -323,6 +324,52 @@ in `mods/windowsmash.toml`; a folder name ending in `-c05` does the same. Anothe
 color swaps places with it. Two enabled skins in the same color: the first in alphabetical order wins,
 and the page marks both. Some fighters' colors are different characters (Steve and Alex, the
 Koopalings, Hero...): a skin moved between them may keep the other one's voice.
+
+To use only some colors of a mod that replaces several (a mod of all eight, when you want one), press
+**M**, then **Up**/**Down** to choose one of its colors and **X** (**Del**) to leave it out or take it
+back. A color left out has a red frame and loads nothing: no model, portraits, voice or effects. While
+any color is left out, the mod's files for all of the fighter's colors (its parameters, say) don't
+load either, since they would change the colors you left out. The colors that stay can be moved as
+usual. This is saved in `mods/windowsmash.toml` as `<fighter>.c0X = "off"`; the mod's folder isn't
+touched.
+
+### Checking a mod
+
+When the menu opens, each enabled mod is checked once (again only when its files change). Most
+mods are fine. Some, made for ARCropolis, load better with a fix, and the menu asks about each of those
+in turn, on the Mods page:
+
+- **Its sound bank of its own.** Most of a fighter's eight colors share one sound bank in the game.
+  A voice mod for one color, with that shared bank, can take over the voice of the same fighter's
+  other colors in a match. Fixed, the mod's color gets a bank with an ID of its own (a copy of the
+  game's bank, when the mod brings only the sounds).
+- **A region suffix** (`vc_<fighter>_c04+us_en.nus3audio`): served without it, so the game finds it.
+- **A voice of no color** in a mod of one color: served as that color's, so the other colors keep
+  theirs.
+
+It also warns about what it can't fix: fewer sounds than the bank expects, a sound file that can't be
+read (it isn't loaded), files that change every color of the fighter.
+
+| Choice | What it does |
+| :--- | :--- |
+| **Fix** | Loads the mod with the fixes, from now on. |
+| **Disable** | Disables the mod. |
+| **Leave as is** | Loads it as before, and doesn't ask again. |
+| **Fix all** | Fixes the ones left (shown when three or more are left). |
+| Esc / B | As it is this time only; asked again next time. |
+
+With more than three mods to ask about, one question comes first for all of them: **Fix all** (the
+ones with fixes are fixed, the ones with warnings only are left as they are), **Review one by one**
+(then the questions above), or **Leave all as is**.
+
+Fixing never changes the mod's folder: the fixed files go to `cache/mods/normalized/`, the choices to
+`cache/mods/verdicts.txt`, and the same folder still works in ARCropolis. The mod's detail says what
+was found and what was chosen; **N** (View / Create / − on a pad) asks again. With `menu = 0`, a mod
+nobody chose for loads as it is, and the log says so. `SSBU_MODS_NORMALIZE=0 ./run.sh` loads every mod
+as it is, whatever was chosen (to rule the fixes out).
+
+A color's sound always comes whole from one mod: when two mods would give one color the samples of
+one and the bank of the other, neither loads and the game's sound stays (the log says which).
 
 ### What doesn't work yet
 
@@ -358,7 +405,8 @@ the game starts without them (they stay enabled) and says so. To start without m
 hold **Shift** (or **L + R** on a pad) while the game starts, or run `SSBU_MODS=0 ./run.sh`.
 
 The game keeps what it needs in `cache/mods/`: `table.bin` (the archive's table, rebuilt when a mod
-changes), and `session.txt` and `last_good.txt` for the above. The log's `[mods]` lines say what was
+changes), `session.txt` and `last_good.txt` for the above, and `normalized/` and `verdicts.txt` for
+the checks ([Checking a mod](#checking-a-mod)). The log's `[mods]` lines say what was
 loaded, and which mod file the game was reading last.
 
 ## Other launchers

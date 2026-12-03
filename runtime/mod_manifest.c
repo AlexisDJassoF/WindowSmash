@@ -4,6 +4,7 @@
 #endif
 #define _CRT_SECURE_NO_WARNINGS
 #include "mod_manifest.h"
+#include "mod_normalize.h"
 #include "mod_sha256.h"
 
 #include <ctype.h>
@@ -74,6 +75,7 @@ uint64_t mani_hash(const uint8_t *bytes, size_t n) {
 }
 
 void mani_free(Manifest *m) {
+    for (int i = 0; i < m->nmods; i++) free(m->mods[i].plan);
     for (int i = 0; i < m->nfiles; i++) free(m->files[i].src);
     free(m->files);
     memset(m, 0, sizeof *m);
@@ -208,6 +210,7 @@ int mani_build(Manifest *m, const ModList *l, const ManiOptions *o) {
         for (int k = 0; k < x->npaths && !bad; k++) {
             const char *p = x->paths[k];
             if (!strncmp(p, "stream;", 7) || !strncmp(p, "stream:", 7)) continue;
+            if (mod_path_off(x, p)) continue;   /* (its colors left out: only the ones it loads are told and given) */
             if (!mani_path_ok(p)) { if (!skipped++) fprintf(stderr, "[mods] rooms: %s: %s is not given (not a data.arc file)\n", x->key, p); continue; }
             char src[4096];
             snprintf(src, sizeof src, "%s/%s/%s", l->root, x->dir, x->real[k]);
@@ -285,6 +288,8 @@ int mani_build(Manifest *m, const ModList *l, const ManiOptions *o) {
         if (files) {
             y->first = first, y->nfiles = n, y->bytes = bytes;
             m->bytes += bytes;
+            static char plan[MANI_PLAN_MAX];   /* (the corrections it is played with: the normalizer's, when Fix was chosen) */
+            if (mod_plan_text(x, l->root, plan, sizeof plan) > 0) y->plan = strdup(plan);
         } else {   /* (told by its id alone: its files not kept) */
             for (int k = first; k < m->nfiles; k++) free(m->files[k].src);
             m->nfiles = first;
@@ -365,8 +370,10 @@ static void put_text(Out *o, const char *s, size_t most) { size_t n = strlen(s);
 
 int mani_encode(const Manifest *m, uint8_t **out, size_t *n) {
     Out o = {0};
+    int plans = 0;
+    for (int i = 0; i < m->nmods; i++) plans |= m->mods[i].plan && m->mods[i].plan[0];
     put(&o, MAGIC, 4);
-    put8(&o, MANI_VERSION);
+    put8(&o, plans ? 3 : 2);   /* (no corrections: version 2, what earlier games read) */
     put64(&o, m->host_id);
     char name[MANI_NAME] = {0};
     strncpy(name, m->host, sizeof name);
@@ -401,6 +408,13 @@ int mani_encode(const Manifest *m, uint8_t **out, size_t *n) {
             put32(&o, f->size);
             put(&o, f->sha, 32);
         }
+    }
+    for (int i = 0; plans && i < m->nmods; i++) {   /* (version 3: each mod's corrections) */
+        const char *t = m->mods[i].plan && m->mods[i].flags & MM_FILES ? m->mods[i].plan : "";
+        size_t tl = strlen(t);
+        if (tl > MANI_PLAN_MAX) tl = 0;
+        put16(&o, (unsigned)tl);
+        put(&o, t, tl);
     }
     if (o.bad) { free(o.p); return 0; }
     *out = o.p;
@@ -440,7 +454,7 @@ int mani_parse(Manifest *m, const uint8_t *bytes, size_t n, int lobby, char *err
     const uint8_t *magic = take(&in, 4);
     if (!magic || memcmp(magic, MAGIC, 4)) { snprintf(err, en, "not a room manifest"); return 0; }
     unsigned version = get8(&in);
-    if (version != MANI_VERSION) { snprintf(err, en, "manifest version %u (this game reads %d)", version, MANI_VERSION); return 0; }
+    if (version < 2 || version > MANI_VERSION) { snprintf(err, en, "manifest version %u (this game reads 2 to %d)", version, MANI_VERSION); return 0; }
     m->host_id = get64(&in);
     const uint8_t *name = take(&in, MANI_NAME);
     if (name) for (int k = 0; k < MANI_NAME && name[k]; k++) m->host[k] = name[k] < 32 || name[k] > 126 ? '?' : (char)name[k];
@@ -498,6 +512,14 @@ int mani_parse(Manifest *m, const uint8_t *bytes, size_t n, int lobby, char *err
         if (h) memcpy(f->sha, h, 32);
         if (!ok) f->path[0] = 0;
     }
+    for (int i = 0; version >= 3 && i < m->nmods && !in.bad; i++) {   /* each mod's corrections */
+        unsigned tl = get16(&in);
+        const uint8_t *t = take(&in, tl);
+        if (in.bad || !tl) continue;
+        if (tl > MANI_PLAN_MAX || !(m->mods[i].plan = malloc(tl + 1))) { drop(&m->mods[i], "corrections too long%s", ""); continue; }
+        memcpy(m->mods[i].plan, t, tl);
+        m->mods[i].plan[tl] = 0;
+    }
     if (in.bad) { mani_free(m); snprintf(err, en, "manifest cut short"); return 0; }
     if (in.at != n) { mani_free(m); snprintf(err, en, "%zu bytes past the manifest's end", n - in.at); return 0; }
     /* each mod's files: allowed, within the limits, its own id; the kind its paths say */
@@ -513,6 +535,21 @@ int mani_parse(Manifest *m, const uint8_t *bytes, size_t n, int lobby, char *err
             if (!strcmp(f->path, MANI_CONFIG) && f->size > MANI_CONFIG_MAX) drop(x, "a config.json too big (%s)", "1 MB");
             gameplay |= strcmp(f->path, MANI_CONFIG) && mod_path_kind(f->path) == MK_OTHER;
             bytes += f->size;
+        }
+        if (x->plan) {   /* its corrections: lines the normalizer reads, of its own files, to paths a file may have */
+            for (char *line = x->plan, *next; line && *line && !x->why[0]; line = next) {
+                next = strchr(line, '\n');
+                char one[700];
+                snprintf(one, sizeof one, "%.*s", next ? (int)(next - line) : (int)strlen(line), line);
+                if (next) next++;
+                int fix, rule, mine = 0;
+                char path[MANI_PATH], served[MANI_PATH];
+                if (!mod_plan_line(one, &fix, &rule, path, sizeof path, served, sizeof served)) { drop(x, "a correction it cannot have%s", ""); break; }
+                for (int k = 0; k < x->nfiles && !mine; k++) mine = !strcmp(m->files[x->first + k].path, path);
+                if (!mine || (served[0] && !mani_path_ok(served)) || (served[0] && mod_path_kind(served) == MK_OTHER && mod_path_kind(path) != MK_OTHER))
+                    drop(x, "a correction it cannot have (%s)", path);
+            }
+            if (x->why[0]) { free(x->plan); x->plan = NULL; }
         }
         if (gameplay) x->flags |= MM_GAMEPLAY;   /* (what its files are, whatever it says) */
         if (gameplay) x->flags &= (uint8_t)~MM_URL;

@@ -23,7 +23,9 @@ typedef struct ModInfo {
     int enabled;
     char fighter[24];             /* the fighter its files are of ("palutena"; the first one of several; "" none) */
     int fighters;                 /* how many fighters it touches */
-    unsigned colors;              /* that fighter's colors its paths are in (bit i: c0i) */
+    unsigned colors;              /* that fighter's colors it loads (bit i: c0i): those its paths are in, less the ones off */
+    unsigned all_colors;          /* that fighter's colors its paths are in, off or not */
+    unsigned off;                 /* its colors left out (windowsmash.toml's <f>.c0X = "off"): none of their files load */
     int high_colors;              /* paths in c08 or above (new colors: not supported) */
     int has_config, has_stream;   /* config.json; stream: files (music) */
     char preview[16];             /* its preview.png's name as on disk (its case kept), "" none */
@@ -96,6 +98,11 @@ int mod_open_folder(const char *path);   /* the system's file manager on it, not
 /* Shared in a room hosted here (on) or not: windowsmash.toml's share = false */
 int mod_set_shared(ModList *l, int i, int on, char *err, size_t n);
 int mod_slots_save(const ModList *l);    /* windowsmash.toml from the list: 1 written */
+/* Color c of the mod (one its paths are in) left out (off) or taken back; saved in windowsmash.toml */
+int mod_set_slot_off(ModList *l, int i, int c, int off, char *err, size_t n);
+/* Whether path, one of the mod's, does not load because of the colors left out: one of an off color, or
+ * of its fighter but of no color (it would change the colors left out too) while any color is off */
+int mod_path_off(const ModInfo *m, const char *path);
 
 /* What the game loads (mod_arc.h): every enabled mod's data files at their paths as loaded, each
  * path once, the first mod in order winning (the others' logged); *out malloc'd, mod_load_free
@@ -103,6 +110,12 @@ int mod_slots_save(const ModList *l);    /* windowsmash.toml from the list: 1 wr
 struct ModArcFile;
 int mod_load_list(const ModList *l, struct ModArcFile **out);
 void mod_load_free(struct ModArcFile *files, int n);
+/* The banks of a mod's own in the list (bank_id set): their IDs given again, in its order, none twice
+ * (two lists put together: the room's and the player's own) */
+void mod_load_bank_ids(struct ModArcFile *files, int n);
+/* Each color's sound whole: a .nus3audio and its .nus3bank served from two different mods - neither
+ * loads (logged), the game's stays. The files left (in place, in order); their count */
+int mod_load_audio_pairs(struct ModArcFile *files, int n);
 
 /* The netplay warning (mod-loading's "Aviso de netplay"): the enabled mods that change more than looks,
  * named, into out - 1 if there is one, else 0 and out "" */

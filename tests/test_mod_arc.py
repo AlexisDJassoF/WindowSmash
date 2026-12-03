@@ -31,7 +31,7 @@ class ModArcTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='mod-arc-test-')
         cls.exe = Path(cls.temp.name) / 'mod_arc_test'
         objs = []
-        for src, flags in (('runtime/mod_zstd.c', ['-O2', '-w']), ('runtime/mod_arc.c', ['-O1']), ('runtime/mod_scan.c', ['-O1'])):
+        for src, flags in (('runtime/mod_zstd.c', ['-O2', '-w']), ('runtime/mod_arc.c', ['-O1']), ('runtime/mod_scan.c', ['-O1']), ('runtime/mod_normalize.c', ['-O1'])):
             obj = Path(cls.temp.name) / (Path(src).stem + '.o')
             r = subprocess.run([CC, *flags, '-D_GNU_SOURCE', '-I', str(ROOT / 'runtime'), '-c', str(ROOT / src), '-o', str(obj)],
                                capture_output=True, text=True)
@@ -597,6 +597,38 @@ class ModArcTests(unittest.TestCase):
             self.assertEqual(check._entry('infos', info, '<4I')[3] & 0x8000, 0, path)
         other = hash40('sound/bank/fighter_voice/vc_wiifit_c00.nus3audio')
         self.assertEqual(check.files_by_path().get((other, 1)), self.arc.files_by_path().get((other, 1)))
+
+    def test_a_fixed_mods_voice_gets_a_bank_of_its_own(self):
+        # mod-normalizer: Lucina's eight colors share one bank (vc_lucina, 4118). A mod's voice for c01, with
+        # Fix chosen, is served with a copy of the game's bank named vc_lucina_c01 and an ID of the mod's own;
+        # c00's bank stays the game's. mods/ is not written.
+        from arc import hash40, zstd_decompress
+        base = 'sound/bank/fighter_voice/vc_lucina_c{:02d}'
+        fb = self.arc.files_by_path()
+
+        def read(arc, files, path):   # (a regional file: the first region with bytes)
+            for r in range(14):
+                loc = files.get((hash40(path), r))
+                if loc and loc[1]:
+                    raw = arc.read(loc[0], loc[1])
+                    return zstd_decompress(raw) if loc[3] & 3 else raw
+            return None
+
+        def game(path):
+            return read(self.arc, fb, path)
+        c01 = game(base.format(1) + '.nus3bank')
+        if not c01 or b'vc_lucina\x00' not in c01:
+            self.skipTest('no shared Lucina voice bank in this data.arc')
+        sounds = game(base.format(1) + '.nus3audio')
+        self.put('Astolfo', base.format(1) + '.nus3audio', sounds)
+        check, log = self.build(TEST_GAME_HOOKS='1', TEST_FIX_ALL='1')
+        self.assertRegex(log, r'\[mods\] Astolfo: ' + base.format(1) + r'\.nus3bank: served as "vc_lucina_c01" with the mod\'s own ID (\d+)')
+        cf = check.files_by_path()
+        got, other = read(check, cf, base.format(1) + '.nus3bank'), read(check, cf, base.format(0) + '.nus3bank')
+        self.assertIn(b'vc_lucina_c01\x00', got)
+        self.assertNotIn(b'vc_lucina_c01\x00', other)
+        self.assertEqual(len(got), len(c01) + 4)   # (the name 4 bytes longer, padded: the rest as it was)
+        self.assertEqual(sorted(p.relative_to(self.mods).as_posix() for p in self.mods.rglob('*') if p.is_file()), [f'Astolfo/{base.format(1)}.nus3audio'])
 
     def test_voice_bank_gets_the_games_id(self):
         # Miku Fitness Boxing's banks for Wii Fit's male colors are copies of the female's: ID 4048 where

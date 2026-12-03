@@ -26,9 +26,9 @@ class RecoveryTests(unittest.TestCase):
         t = Path(cls.temp.name)
         flags = ['-O1', '-w', '-D_GNU_SOURCE', '-I', str(ROOT / 'runtime'), '-I', str(ROOT / 'runtime/linux/include'),
                  '-I', str(DXVK_INCLUDE / 'windows'), '-I', str(DXVK_INCLUDE / 'directx')]
-        mods = [str(ROOT / 'runtime' / f) for f in ('mod_scan.c', 'mod_roster.c', 'mod_recovery.c', 'mod_cache.c', 'mod_fetch.c', 'mod_sync.c',
+        mods = [str(ROOT / 'runtime' / f) for f in ('mod_scan.c', 'mod_normalize.c', 'mod_roster.c', 'mod_recovery.c', 'mod_cache.c', 'mod_fetch.c', 'mod_sync.c',
                                                      'mod_zip.c', 'mod_manifest.c', 'mod_sha256.c')]
-        for exe, main, extra in (('rec', 'tests/mod_recovery_test.c', ['runtime/mod_recovery.c', 'runtime/mod_scan.c']),
+        for exe, main, extra in (('rec', 'tests/mod_recovery_test.c', ['runtime/mod_recovery.c', 'runtime/mod_scan.c', 'runtime/mod_normalize.c']),
                                  ('menu', 'tests/mod_menu_test.c', None)):
             srcs = [str(ROOT / f) for f in extra] if extra else [str(ROOT / 'runtime/mod_menu.c'), *mods]
             r = subprocess.run([CC, *flags, '-pthread', str(ROOT / main), *srcs, '-lm', '-o', str(t / exe)], capture_output=True, text=True)

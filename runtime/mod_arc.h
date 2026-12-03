@@ -19,6 +19,9 @@ typedef struct ModArcFile {
     char *dir;         /* a new file (config.json's new-dir-files): the data.arc directory it is added to (the
                         * color move applied), NULL none */
     uint64_t size, mtime;
+    uint64_t mod_hash;  /* its mod's content hash (mod_normalize.h), for a bank of the mod's own */
+    uint32_t bank_id;   /* a .nus3bank served with a BINF of its own: this ID and its path's name (mod-normalizer
+                         * decision 6); 0 the rule of the game's name and ID */
 } ModArcFile;
 
 typedef struct ModArcIO {

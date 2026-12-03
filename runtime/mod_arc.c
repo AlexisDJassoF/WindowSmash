@@ -15,6 +15,7 @@
  *   of raw blocks: the game takes no uncompressed FileData. */
 #define _CRT_SECURE_NO_WARNINGS
 #include "mod_arc.h"
+#include "mod_normalize.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -449,6 +450,22 @@ static int bank_sections(const u8 *b, u64 n, Sec *out) {
 static void bank_patch(ModArc *a, Build *B, int f, u32 pi) {
     Table *T = &B->T;
     const ModArcFile *F = &B->files[f];
+    if (F->bank_id && a->over && F->size <= (64u << 20)) {   /* a bank of the mod's own (mod-normalizer): its path's name, its own ID */
+        u8 *mine = malloc(F->size ? F->size : 1);
+        char name[256];
+        const char *base = strrchr(F->dest, '/');
+        base = base ? base + 1 : F->dest;
+        snprintf(name, sizeof name, "%.*s", (int)(strlen(base) > 9 ? strlen(base) - 9 : 0), base);
+        size_t total = 0;
+        u8 *out = mine && B->io->mod(B->io->ctx, f, 0, mine, F->size) ? nus3bank_with_binf(mine, F->size, name, F->bank_id, &total) : NULL;
+        free(mine);
+        if (out) {
+            a->over[f] = out, a->over_size[f] = total;
+            fprintf(stderr, "[mods] %s: %s: served as \"%s\" with the mod's own ID %u\n", F->mod, F->dest, name, F->bank_id);
+            return;
+        }
+        fprintf(stderr, "[mods] %s: %s: not a bank that can be read; the game's name and ID rule instead\n", F->mod, F->dest);
+    }
     u32 ii = (u32)(rd64(E(T, paths, pi)) >> 40);
     if (ii >= T->info_indices.count || F->size > (64u << 20) || !a->over) return;
     u32 info = rd32(E(T, info_indices, ii) + 4);
@@ -815,7 +832,7 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
             pidx[f] = -1, B->skipped++;
             continue;
         }
-        if (identical(B, f, (u32)pidx[f])) { pidx[f] = -1, same[f] = 1, B->identical++; continue; }
+        if (!files[f].bank_id && identical(B, f, (u32)pidx[f])) { pidx[f] = -1, same[f] = 1, B->identical++; continue; }
         size_t dl = strlen(files[f].dest);
         int missing = dl > 4 && !strcmp(files[f].dest + dl - 4, ".prc") ? prc_missing_keys(B, f, (u32)pidx[f]) : 0;
         if (missing) {
@@ -1292,7 +1309,7 @@ fail:
  * header, u32 segment count, u32 0, u64 blob size, the segments, the blob */
 static char *fingerprint(const u8 head[0x38], const u8 table_head[16], u64 arc_size, const ModArcFile *files, int n, u64 *len) {
     u64 cap = 256, w;
-    for (int i = 0; i < n; i++) cap += strlen(files[i].dest) + strlen(files[i].src) + (files[i].dir ? strlen(files[i].dir) : 0) + 56;
+    for (int i = 0; i < n; i++) cap += strlen(files[i].dest) + strlen(files[i].src) + (files[i].dir ? strlen(files[i].dir) : 0) + 72;
     char *s = malloc(cap);
     if (!s) return NULL;
     const char *fresh = getenv("SSBU_MODS_FRESH");
@@ -1302,9 +1319,12 @@ static char *fingerprint(const u8 head[0x38], const u8 table_head[16], u64 arc_s
     for (int i = 0; i < 0x38; i++) w += (u64)snprintf(s + w, cap - w, "%02x", head[i]);
     for (int i = 0; i < 16; i++) w += (u64)snprintf(s + w, cap - w, "%02x", table_head[i]);
     s[w++] = '\n';
-    for (int i = 0; i < n; i++)
-        w += (u64)snprintf(s + w, cap - w, "%s\t%s\t%llu\t%llu\t%s\n", files[i].dest, files[i].src,
+    for (int i = 0; i < n; i++) {
+        w += (u64)snprintf(s + w, cap - w, "%s\t%s\t%llu\t%llu\t%s", files[i].dest, files[i].src,
                            (unsigned long long)files[i].size, (unsigned long long)files[i].mtime, files[i].dir ? files[i].dir : "");
+        if (files[i].bank_id) w += (u64)snprintf(s + w, cap - w, "\tbank %u", files[i].bank_id);   /* (only then: the tables kept before stay good) */
+        s[w++] = '\n';
+    }
     *len = w;
     return s;
 }
@@ -1547,8 +1567,12 @@ void *mod_arc_read_path(const ModArcIO *io, const char *path, uint64_t *size) {
     if (ii >= T->info_indices.count) return NULL;
     u32 info = rd32(E(T, info_indices, ii) + 4);
     if (info >= T->infos.count) return NULL;
-    Where w;
-    if (!data_where(T, game.file_section, rd32(E(T, infos, info) + 8), &w)) return NULL;
+    Where w = {0};
+    u32 x = rd32(E(T, infos, info) + 8), nr = rd32(E(T, infos, info) + 12) & 0x8000 ? T->regions : 1;
+    int have = 0;
+    for (u32 r = 0; r < nr && !have; r++)   /* (a regional one: the first region with bytes; region 0 is often a placeholder) */
+        have = data_where(T, game.file_section, x + r, &w) && (w.stored || nr == 1);
+    if (!have) return NULL;
     u8 *out = read_original(io, &w);
     if (out) *size = w.size;
     return out;

@@ -202,6 +202,12 @@ If you already have everything from last time, there is no dialog: the mods are 
 
 In both modes the mods that change how the game plays are exactly the host's, which is what keeps the match in sync. The mode applies to that start only: offline, or in another host's room, your own mods load as always.
 
+### The host's fixes
+
+When the host chose **Fix** for a mod on its Mods page ([Checking a mod](README-LINUX.md#checking-a-mod)), the room's list carries those fixes, and your game loads that mod the same way: its voice with a bank of its own, its region suffix dropped. You aren't asked anything, and what you chose for your own copy of the mod stays as it was outside that room. The banks a fix adds come from your own game files, so nothing more is downloaded. Each fix is checked like a file of the room: one that names a file the mod doesn't have, or would turn a voice into something that changes how the game plays, leaves that mod out.
+
+A host with fixed mods sends a newer list than earlier versions of the game can read: those players are told the version and play as before. A host with no fixed mods sends the same list as always.
+
 ### Settings (`netplay.ini`)
 
 | Key | Values | Meaning |

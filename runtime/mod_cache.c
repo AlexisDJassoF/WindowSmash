@@ -23,6 +23,7 @@
 #include "mod_cache.h"
 #include "mod_arc.h"
 #include "mod_sha256.h"
+#include "mod_normalize.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -79,6 +80,7 @@ const char *mod_cache_blobs(const char *cache, char *out, size_t n) {
 static void host_dir(const char *cache, uint64_t id, char *out, size_t n) { snprintf(out, n, "%s/.hosts/%016llx", cache, (unsigned long long)id); }
 
 void host_index_free(HostIndex *h) {
+    for (int i = 0; i < h->nmods; i++) free(h->mods[i].plan);
     free(h->files);
     memset(h, 0, sizeof *h);
 }
@@ -134,6 +136,12 @@ int host_index_write(const char *cache, const HostIndex *h) {
             char hex[65];
             sha256_hex(x->sha, hex);
             fprintf(f, "file = \"%s %u %s\"\n", hex, x->size, x->path);
+        }
+        for (const char *line = m->plan; line && *line;) {   /* fix = "<fix> <rule> <path> <served>": a correction the host plays it with */
+            const char *end = strchr(line, '\n');
+            int len = end ? (int)(end - line) : (int)strlen(line);
+            if (len) fprintf(f, "fix = \"%.*s\"\n", len, line);
+            line = end ? end + 1 : NULL;
         }
     }
     int ok = !ferror(f);
@@ -211,6 +219,18 @@ int host_index_read(const char *cache, uint64_t host_id, HostIndex *h) {
             snprintf(x.path, sizeof x.path, "%s", sp2 + 1);
             if (!mani_path_ok(x.path) || !x.size || x.size > MANI_FILE_MAX) continue;   /* (the file was edited by hand: only what a manifest may have) */
             if (add_file(h, &cap, &x)) m->nfiles++;
+        } else if (!strcmp(key, "fix") && get_string(v, text, sizeof text)) {   /* (a line of its corrections, checked as a manifest's) */
+            int fx, rule;
+            char path[MANI_PATH], served[MANI_PATH];
+            if (!mod_plan_line(text, &fx, &rule, path, sizeof path, served, sizeof served) || !mani_path_ok(path) || (served[0] && !mani_path_ok(served)) ||
+                (served[0] && mod_path_kind(served) == MK_OTHER && mod_path_kind(path) != MK_OTHER))   /* (as mani_parse: never made to change the game) */
+                continue;
+            size_t had = m->plan ? strlen(m->plan) : 0, l = strlen(text);
+            if (had + l + 2 > MANI_PLAN_MAX) continue;
+            char *p = realloc(m->plan, had + l + 2);
+            if (!p) continue;
+            memcpy(p + had, text, l), p[had + l] = '\n', p[had + l + 1] = 0;
+            m->plan = p;
         }
     }
     fclose(f);
@@ -316,6 +336,11 @@ int mod_cache_views(const char *cache, const HostIndex *h, const char *blobs, ch
             make_dirs(file);
             remove(file);
             if (!link(blob, file) || mod_copy_file(blob, file)) made++;   /* (a hard link: the file once on disk) */
+        }
+        if (m->plan && *m->plan) {   /* the host's corrections (mod_normalize.h): the room loads it as the host does */
+            snprintf(p, sizeof p, "%s/" NORMALIZE_PLAN_FILE, at);
+            FILE *pf = fopen(p, "wb");
+            if (pf) { fputs(m->plan, pf); fclose(pf); }
         }
         snprintf(p, sizeof p, "%s/info.toml", at);
         FILE *info = fopen(p, "wb");
@@ -617,6 +642,7 @@ void host_index_update(HostIndex *h, const Manifest *m, const char *blobs, long 
         y->gameplay = (x->flags & MM_GAMEPLAY) != 0;
         y->active = 1;
         memcpy(y->to, x->to, sizeof y->to);
+        y->plan = x->plan ? strdup(x->plan) : NULL;
         y->first = next.nfiles;
         for (int k = 0; k < x->nfiles; k++) {
             HostFile f;
@@ -633,6 +659,7 @@ void host_index_update(HostIndex *h, const Manifest *m, const char *blobs, long 
         const HostMod *o = &h->mods[j];
         HostMod *y = &next.mods[next.nmods++];
         *y = *o;
+        y->plan = o->plan ? strdup(o->plan) : NULL;   /* (h's goes with it below) */
         y->active = 0;
         y->first = next.nfiles;
         y->nfiles = 0;
@@ -679,6 +706,9 @@ int mod_room_load_list(const ModList *own, const HostIndex *h, const char *cache
         v[n++] = r[i];
     }
     free(r);
+    n = mod_load_audio_pairs(v, n);   /* (the player's samples with the host's bank, or the other way: neither) */
+    for (int i = 0; i < n; i++) if (v[i].bank_id) v[i].bank_id = 1;   /* (the banks of a mod's own: IDs given again, none twice) */
+    mod_load_bank_ids(v, n);
     qsort(v, (size_t)n, sizeof *v, by_dest);
     *out = v;
     return n;

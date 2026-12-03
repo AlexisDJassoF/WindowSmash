@@ -229,7 +229,7 @@ static void menu_pads_poll(Uint64 now) {
     int dir = -1, accept = 0, back = 0, prev = 0, next = 0, any_pad = 0;
     unsigned long long controls = 0;
     static unsigned long long was_controls;
-    static int was_prev, was_next, was_west, was_north, was_rtrigger, was_ltrigger, was_start;
+    static int was_prev, was_next, was_west, was_north, was_rtrigger, was_ltrigger, was_start, was_view;
     int start = 0;
     for (int i = 0; i < 8; i++) {
         SDL_GameController *gp = menu_pads[i];
@@ -276,11 +276,12 @@ static void menu_pads_poll(Uint64 now) {
         start |= SDL_GameControllerGetButton(gp, SDL_CONTROLLER_BUTTON_START);   /* (Menu, OPTIONS, +: the one that plays) */
     }
     /* the Mods page's actions: the west button deletes, the north one opens the folder, the right trigger moves */
-    int west = 0, north = 0, rtrigger = 0, ltrigger = 0;
+    int west = 0, north = 0, rtrigger = 0, ltrigger = 0, view = 0;
     for (int i = 0; i < 8; i++)
         if (menu_pads[i]) {
             west |= SDL_GameControllerGetButton(menu_pads[i], SDL_CONTROLLER_BUTTON_X);
             north |= SDL_GameControllerGetButton(menu_pads[i], SDL_CONTROLLER_BUTTON_Y);
+            view |= SDL_GameControllerGetButton(menu_pads[i], SDL_CONTROLLER_BUTTON_BACK);
             rtrigger |= SDL_GameControllerGetAxis(menu_pads[i], SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000;
             ltrigger |= SDL_GameControllerGetAxis(menu_pads[i], SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000;
         }
@@ -312,8 +313,9 @@ static void menu_pads_poll(Uint64 now) {
     if (north && !was_north) menu_input(MENU_FOLDER, 0, 0);
     if (rtrigger && !was_rtrigger) menu_input(MENU_MOVE, 0, 0);
     if (ltrigger && !was_ltrigger) menu_input(MENU_SHARE, 0, 0);
+    if (view && !was_view) menu_input(MENU_REVIEW, 0, 0);   /* (Select / View / Create / -: the Mods page's check) */
     if (start && !was_start) menu_input(MENU_START, 0, 0);
-    was_west = west, was_north = north, was_rtrigger = rtrigger, was_ltrigger = ltrigger, was_start = start;
+    was_west = west, was_north = north, was_rtrigger = rtrigger, was_ltrigger = ltrigger, was_start = start, was_view = view;
     was_accept = accept;
     was_back = back;
     was_prev = prev;

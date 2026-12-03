@@ -1,6 +1,6 @@
 /* runtime/mod_menu.c and mod_scan.c without a window: tests/test_mod_menu.py builds this with them.
  *   mod_menu_test <mods folder> <script>   one letter each: u d l r a b (up down left right accept back),
- *                                          x (delete: the west button), y (open the folder), z (move: the
+ *                                          x (delete: the west button), y (open the folder), v (the check: Select), z (move: the
  *                                          right trigger), h (share or not: the left trigger), R (the folder read again);
  *                                          and for the grid, each ended by ';': C<cols> (the view's columns),
  *                                          S<ax>,<ay>,<frames> (the stick, frames of 1/60 s), W<x>,<y>,<deadzone>,<frames>
@@ -8,6 +8,9 @@
  *                                          K<tile> (a click on it), k<row>,<tag> (a click on a row), T<fighter> (its tile opened),
  *                                          A<k> (a click on the detail's k-th action), P<c> (a click on a page's color c).
  *   mod_menu_test --roster                 the tiles: "tile<N>=<name>:<internal names>:<portrait>", a line each.
+ *   mod_menu_test --load <mods folder>     what the game would load: "load=<path as loaded>:<mod>", a line each.
+ *   mod_menu_test --off <mods folder> <key> <color> <1|0>   that color of the mod left out or taken back
+ *                                          ("ok" or "err=<why>"), then the --load lines.
  * Prints, a line each: the level, tile, cursor, each tile's sum (name:on:off:mark:why), the selection, the question and the move, the note, every mod
  * (key:E|D:fighter:colors as loaded:conflicts:gameplay), how many times the folder was asked opened,
  * how many times the page asked to go back; then the rows (control characters as \NN, '\t' as " | "). */
@@ -16,6 +19,7 @@
 #include <string.h>
 
 #include "gpu_menu.h"
+#include "mod_arc.h"
 #include "mod_menu.h"
 #include "mod_roster.h"
 
@@ -51,6 +55,20 @@ int main(int argc, char **argv) {
     }
     static ModList l;
     static ModMenu m;
+    if ((!strcmp(argv[1], "--load") && argc > 2) || (!strcmp(argv[1], "--off") && argc > 5)) {
+        mod_scan(&l, argv[2]);
+        if (!strcmp(argv[1], "--off")) {
+            char err[256];
+            if (mod_set_slot_off(&l, mod_find(&l, argv[3]), atoi(argv[4]), atoi(argv[5]), err, sizeof err)) puts("ok");
+            else printf("err=%s\n", err);
+        }
+        ModArcFile *v;
+        int n = mod_load_list(&l, &v);
+        for (int i = 0; i < n; i++) printf("load=%s:%s\n", v[i].dest, v[i].mod);
+        mod_load_free(v, n);
+        mod_list_free(&l);
+        return 0;
+    }
     mod_scan(&l, argv[1]);
     mod_menu_init(&m, &l);
     int folder = 0, backs = 0, no_mods = 0;
@@ -62,6 +80,7 @@ int main(int argc, char **argv) {
         r.safe = getenv("TEST_RECOVERY_SAFE") != NULL;
         if (r.failed || r.safe) mod_menu_recovery(&m, &r, rec_dir);
     }
+    if (getenv("TEST_NORMALIZE")) printf("normalize=%d\n", mod_menu_normalize(&m));   /* (the normalizer's questions, as the menu opens) */
     for (const char *p = argc > 2 ? argv[2] : ""; *p; p++) {
         int ev = -1, c = 0;
         switch (*p) {
@@ -75,6 +94,7 @@ int main(int argc, char **argv) {
         case 'y': ev = MENU_FOLDER; break;
         case 'z': ev = MENU_MOVE; break;
         case 'h': ev = MENU_SHARE; break;
+        case 'v': ev = MENU_REVIEW; break;
         case 'R': mod_menu_reload(&m); continue;
         case 'C': case 'S': case 'W': case 'H': case 'K': case 'k': case 'T': case 'A': case 'P': {
             char cmd = *p, arg[64];
@@ -127,7 +147,7 @@ int main(int argc, char **argv) {
     char warn[200];
     mod_gameplay_warning(&l, warn, sizeof warn);
     printf("gameplay=%s\n", warn);
-    const char *keys[6] = {"A", "X", "RT", "Y", "B", "LT"};
+    const char *keys[7] = {"A", "X", "RT", "Y", "B", "LT", "View"};
     for (int r = 0; r < mod_menu_rows(&m); r++) {
         char label[64], value[4096];
         mod_menu_row(&m, r, keys, label, sizeof label, value, sizeof value);
@@ -135,7 +155,7 @@ int main(int argc, char **argv) {
         show(value);
     }
     if (m.dialog) {
-        char q[400];
+        char q[1400];
         mod_menu_dialog_text(&m, q, sizeof q);
         printf("question=");
         show(q);
