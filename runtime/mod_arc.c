@@ -30,7 +30,7 @@ typedef uint64_t u64;
 #define RAW_BLOCK (128u * 1024)
 #define LOW40 ((1ull << 40) - 1)
 #define CACHE_MAGIC "SSBUMODS"
-#define CACHE_VERSION 23  /* (raise it when the table this builds changes; 2: every region of a regional file; 3: sound pairs; 4: models needing new files; 6: new FileData; 7: on, not for sounds; 9: voices on, cheers out; 10: params of another version; 11: last file stays last; 12: new files; 13: their flags; 14: their folder's FileData moved; 15: laid out in index order; 16: in the order the game reads them; 17: a slot something reads is not taken; 18: own files where they are; 19: their voices not regional; 20: bank IDs the game's; 21: their BINF the game's; 22: each color whole; 23: a body by its bones) */
+#define CACHE_VERSION 24  /* (raise it when the table this builds changes; 2: every region of a regional file; 3: sound pairs; 4: models needing new files; 6: new FileData; 7: on, not for sounds; 9: voices on, cheers out; 10: params of another version; 11: last file stays last; 12: new files; 13: their flags; 14: their folder's FileData moved; 15: laid out in index order; 16: in the order the game reads them; 17: a slot something reads is not taken; 18: own files where they are; 19: their voices not regional; 20: bank IDs the game's; 21: their BINF the game's; 22: each color whole; 23: a body by its bones; 24: regional files kept whole on replace and reshare) */
 
 int mod_arc_from_cache;
 
@@ -639,19 +639,39 @@ static int plan_adds(Build *B) {
                 if (J->own >= fstart && J->own < fstart + fcount) J->own = J->own - fstart + to;
                 if (J->order >= fstart && J->order < fstart + fcount) J->order = J->order - fstart + to;
             }
-            /* (a child given a new FileData of its own before, 1.4h, now takes its slot start + k: the copy
-             * there was another folder's) */
+            /* (a child given a new FileData of its own before, 1.4h, now takes its slot start + k if
+             * nothing in this folder reads it, else another unused slot in [to, to + fcount)) */
+            u8 *slot_used = calloc(fcount ? fcount : 1, 1);
+            if (!slot_used) return 0;
+            for (u32 i = 0; i < T->i2d.count; i++) {
+                u8 *e = E(T, i2d, i);
+                u32 dd = rd32(e + 4);
+                if (rd32(e) == folder && dd >= to && dd < to + fcount) slot_used[dd - to] = 1;
+            }
+            for (u32 j = 0; j < B->njobs; j++) {
+                Job *J = &B->jobs[j];
+                if (J->folder == folder && J->own >= to && J->own < to + fcount) slot_used[J->own - to] = 1;
+            }
             for (u32 j = 0; j < B->njobs; j++) {
                 Job *J = &B->jobs[j];
                 if (J->folder != folder || J->own < T->datas.count || J->own >= to || J->order < to || J->order >= to + fcount) continue;
+                u32 dst = J->order;
+                if (slot_used[dst - to]) {
+                    dst = ~0u;
+                    for (u32 k = 0; k < fcount; k++)
+                        if (!slot_used[k]) { dst = to + k; break; }
+                    if (dst == ~0u) continue;
+                }
+                slot_used[dst - to] = 1;
                 for (u32 i = 0; i < T->i2d.count; i++) {
                     u8 *e = E(T, i2d, i);
-                    if (rd32(e) == folder && rd32(e + 4) == J->own) wr32(e + 4, J->order);
+                    if (rd32(e) == folder && rd32(e + 4) == J->own) wr32(e + 4, dst);
                 }
-                memset(DATA(B, J->order), 0, 16);
+                memset(DATA(B, dst), 0, 16);
                 memset(DATA(B, J->own), 0, 16);
-                J->own = J->order;
+                J->own = dst;
             }
+            free(slot_used);
             wr32(fo + 16, to);
             after = to + fcount;
             moved = 1;
@@ -916,8 +936,8 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
                 u32 f2 = rd32(i2d), dd = rd32(i2d + 4), fl = rd32(i2d + 8);
                 if (fl >> 24 == 1 && f2 < T->folder_offsets.count && dd < T->datas.count) {
                     folder = f2, own = dd;   /* (its own file, where it is: Wii Fit c01 keeps 407 not at start + k, its voice too) */
-                    if (B->sounds_on && is_sound(files[f].dest)) {   /* (a regional voice: each language's in its folder, region 0 an
-                                                                       * empty placeholder; the mod's, one for all, is not regional, as in unshare_to) */
+                    if (B->sounds_on) {      /* (a regional own file - voice, motion, UI: each language's in its folder, region 0 an
+                                              * empty placeholder; the mod's, one for all, is not regional, as in unshare_to) */
                         u8 *ifl = E(T, infos, info) + 12;
                         wr32(ifl, rd32(ifl) & ~0x8000u);
                     }
@@ -932,7 +952,6 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
                         if (B->fresh_on && (B->sounds_on || !is_sound(files[f].dest))) {   /* a new FileData of its own, where its slot would be */
                             u32 nd = fresh_data(B);
                             if (nd == ~0u || !unshare_to(B, info, d, k, pi, nd)) goto fail;
-                            spread_regions(B, info);
                             if (!job_put_at(B, folder, nd, SEG_MOD, (u64)f, file_frame_size(fsize(a, f)), fsize(a, f), 3, 1, own)) goto fail;
                             continue;
                         }
@@ -942,7 +961,6 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
                     }
                     if (!unshare(B, info, d, k, pi)) goto fail;
                 }
-                spread_regions(B, info);
                 if (!job_put(B, folder, own, SEG_MOD, (u64)f, file_frame_size(fsize(a, f)), fsize(a, f), 3, 1)) goto fail;
             }
         }
@@ -981,6 +999,26 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
                 u32 d = B->child[c].d, k = B->child[c].k, folder, own;
                 u8 *i2d;
                 if (!place(B, info, d, k, &folder, &own, &i2d) || in_sorted(modded, nmodded, (u64)folder << 32 | own)) continue;
+                Where w;
+                if (!data_where(T, B->file_section, i, &w)) continue;   /* (the source's bytes, before this child changes) */
+                if (!w.stored && !w.size && (rd32(E(T, infos, info) + 12) & 0x8000)) {
+                    /* A regional shared file's region 0 is an empty placeholder; its original bytes live in
+                     * the source FileInfo's regional entries (r = 1..regions-1; region 2 is us_en). */
+                    u32 sii = fl & 0xFFFFFFu;
+                    int found = 0;
+                    if (sii < T->info_indices.count) {
+                        u32 sinfo = rd32(E(T, info_indices, sii) + 4);
+                        if (sinfo < T->infos.count) {
+                            u32 sx = rd32(E(T, infos, sinfo) + 8);
+                            if (T->regions > 2 && data_where(T, B->file_section, sx + 2, &w) && (w.stored || w.size))
+                                found = 1;
+                            for (u32 r = 1; r < T->regions && !found; r++)
+                                found = data_where(T, B->file_section, sx + r, &w) && (w.stored || w.size);
+                        }
+                    }
+                    if (!found) continue;
+                }
+                if (!w.stored && !w.size && (w.flags & 3)) continue;   /* (never emit an empty compressed FileData) */
                 int fresh = !take_slot(B, own);
                 int sound = 0;   /* (the replaced file a sound: no new FileData) */
                 for (u32 jj = 0; jj < B->njobs && !sound; jj++)
@@ -989,11 +1027,10 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
                     fprintf(stderr, "[mods] directory %u child %u: reads a replaced file and has no free FileData; it gets the mod's\n", d, k);
                     continue;
                 }
-                Where w;
-                if (!data_where(T, B->file_section, i, &w)) continue;   /* (the source's bytes, before this child changes) */
                 u32 target = ~0u, slot = own;
                 if (fresh && ((target = fresh_data(B)) == ~0u)) { free(modded); free(istart); free(iinfo); goto fail; }
                 if (!unshare_to(B, info, d, k, dpi, target)) { free(modded); free(istart); free(iinfo); goto fail; }
+                spread_regions(B, info);
                 if (target != ~0u) own = target;
                 int ok;
                 if (w.flags & 3) {   /* compressed already: served from data.arc as it is */
@@ -1015,6 +1052,14 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
                 B->reshared++;
             }
         }
+    }
+    /* Spread replaced regional entries after reshare so reshare still saw the source's original regional i2d. */
+    for (u32 i = 0; i < ninfo; i++) {
+        if (!(rd32(E(T, infos, i) + 12) & 0x8000)) continue;
+        u32 x = rd32(E(T, infos, i) + 8);
+        if (x >= ni2d) continue;
+        u32 f2 = rd32(E(T, i2d, x)), dd = rd32(E(T, i2d, x) + 4), fl = rd32(E(T, i2d, x) + 8);
+        if (fl >> 24 == 1 && in_sorted(modded, nmodded, (u64)f2 << 32 | dd)) spread_regions(B, i);
     }
     free(modded);
     free(istart);

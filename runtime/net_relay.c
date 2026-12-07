@@ -901,6 +901,33 @@ static int mods_reachable(u32 host) {   /* a private room's relay gives them; in
     return ok;
 }
 
+static int mods_peer_name(const ModRoute *from, char *out, size_t n) {
+    if (!out || !n) return 0;
+    out[0] = 0;
+    if (from->via == 1) {   /* called on relay_thread: private room member by cookie */
+        for (int r = 0; r < ROOMS; r++)
+            for (int m = 0; m < rooms[r].count; m++)
+                if (rooms[r].members[m].cookie == from->secret && rooms[r].members[m].name[0]) {
+                    snprintf(out, n, "%s", rooms[r].members[m].name);
+                    return 1;
+                }
+        return 0;
+    }
+    if (from->via == 2) {   /* lobby direct peer by secret */
+        int found = 0;
+        AcquireSRWLockShared(&peers_lock);
+        for (int i = 0; i < npeers; i++)
+            if (peers[i].secret == from->secret && peers[i].name[0]) {
+                snprintf(out, n, "%s", peers[i].name);
+                found = 1;
+                break;
+            }
+        ReleaseSRWLockShared(&peers_lock);
+        return found;
+    }
+    return 0;
+}
+
 static const char *mods_cache_file(char *out, size_t n) {   /* cache/mods/hashes.txt (made), as hle_fs.c's cache/mods */
     const char *root = getenv("SSBU_DATA_ROOT");
     char dir[600];
@@ -1415,7 +1442,7 @@ static void start(void) {
     WSADATA wsa;   /* (even offline: the in-game Network window may go online later, net_switch) */
     WSAStartup(MAKEWORD(2, 2), &wsa);
 #endif
-    ModNet mods = {mods_data, mods_get, mods_part, mods_fight, mods_reachable};
+    ModNet mods = {mods_data, mods_get, mods_part, mods_fight, mods_reachable, mods_peer_name};
     mod_sync_init(&mods);
     if (configured) {
         if (lan_mode) { lan_start(); InitOnceComplete(&once, 0, NULL); return; }

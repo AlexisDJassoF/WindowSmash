@@ -386,13 +386,13 @@ static int portrait(const char *path, const char **f, size_t *flen, const char *
     return 1;
 }
 
-/* The longest fighter's internal name s starts with, followed by '_', '/' or '.' ("ice_climber_x":
- * "ice_climber"); its length, 0 none */
+/* The longest fighter's internal name s starts with, followed by '_', '/', '.' or '+' ("ice_climber_x":
+ * "ice_climber", "gaogaen+us_en.nus3audio": "gaogaen"); its length, 0 none */
 static size_t fighter_prefix(const char *s) {
     size_t best = 0;
     for (size_t i = 0; i < sizeof FIGHTERS / sizeof FIGHTERS[0]; i++) {
         size_t l = strlen(FIGHTERS[i][0]);
-        if (l > best && !strncmp(s, FIGHTERS[i][0], l) && (s[l] == '_' || s[l] == '/' || s[l] == '.')) best = l;
+        if (l > best && !strncmp(s, FIGHTERS[i][0], l) && (s[l] == '_' || s[l] == '/' || s[l] == '.' || s[l] == '+')) best = l;
     }
     return best;
 }
@@ -603,9 +603,22 @@ static void walk(ModInfo *m, const char *dir, const char *rel, int depth) {
 int mod_path_fighter(const char *path, char *fighter, size_t n) {
     int c;
     if (mod_path_color(path, fighter, n, &c)) return 1;
-    const char *slash;   /* (fighter/<f>/... without a color: that fighter still) */
-    if (strncmp(path, "fighter/", 8) || !(slash = strchr(path + 8, '/'))) return 0;
-    snprintf(fighter, n, "%.*s", (int)(slash - path - 8), path + 8);
+    /* Colorless fighter paths (fighter/<f>/..., effect/fighter/<f>/..., camera/fighter/<f>/...,
+     * sound/bank/fighter_voice/vc_<f>..., sound/bank/fighter/se_<f>...): still that fighter's. */
+    const char *f = NULL, *slash = NULL;
+    size_t fl = 0;
+    if (!strncmp(path, "fighter/", 8)) f = path + 8;
+    else if (!strncmp(path, "effect/fighter/", 15)) f = path + 15;
+    else if (!strncmp(path, "camera/fighter/", 15)) f = path + 15;
+    if (f) {
+        slash = strchr(f, '/');
+        if (slash) fl = (size_t)(slash - f);
+    } else if (!strncmp(path, "sound/bank/fighter_voice/vc_", 28) || !strncmp(path, "sound/bank/fighter/se_", 22)) {
+        f = path + (path[18] == '_' ? 28 : 22);
+        fl = fighter_prefix(f);
+    }
+    if (!fl) return 0;
+    snprintf(fighter, n, "%.*s", (int)fl, f);
     return 1;
 }
 
@@ -967,11 +980,11 @@ static void json_skip(Json *j, int depth) {   /* any value */
 typedef struct { char *path, *dir; } NewFile;
 
 /* config.json's new-dir-files of mod m: *out malloc'd pairs (path, directory), their count */
-static int read_new_files(const ModList *l, const ModInfo *m, NewFile **out) {
+static int read_new_files_root(const char *root, const ModInfo *m, NewFile **out) {
     *out = NULL;
     if (!m->has_config) return 0;
     char dirname[4096], file[4352];
-    snprintf(dirname, sizeof dirname, "%s/%s", l->root, m->dir);
+    snprintf(dirname, sizeof dirname, "%s/%s", root, m->dir);
     file[0] = 0;
     DIR *d = opendir(dirname);
     for (struct dirent *e; d && (e = readdir(d));)
@@ -1036,6 +1049,22 @@ static int read_new_files(const ModList *l, const ModInfo *m, NewFile **out) {
     free(text);
     *out = v;
     return n;
+}
+
+static int read_new_files(const ModList *l, const ModInfo *m, NewFile **out) {
+    return read_new_files_root(l->root, m, out);
+}
+
+int mod_config_has_new_file(const char *root, const ModInfo *m, const char *path) {
+    NewFile *v = NULL;
+    int n = read_new_files_root(root, m, &v), found = 0;
+    for (int i = 0; i < n; i++) {
+        if (!found && !strcasecmp(v[i].path, path)) found = 1;
+        free(v[i].path);
+        free(v[i].dir);
+    }
+    free(v);
+    return found;
 }
 
 /* ---- what the game loads -------------------------------------------------------------------- */
@@ -1947,6 +1976,7 @@ int mod_has_shared_files(const ModInfo *m) { (void)m; return 0; }
 int mod_color_plan(const ModList *l, const ModInfo *m, ModColorFile **out, int *ref) { (void)l; (void)m; *out = NULL; *ref = -1; return 0; }
 void mod_color_plan_free(ModColorFile *v, int n) { (void)n; free(v); }
 int mod_colors_tidy(const ModList *l) { (void)l; return 0; }
+int mod_config_has_new_file(const char *root, const ModInfo *m, const char *path) { (void)root; (void)m; (void)path; return 0; }
 #endif
 
 int mod_gameplay_warning(const ModList *l, char *out, size_t n) {

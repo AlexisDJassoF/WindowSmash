@@ -73,6 +73,8 @@ void mod_dest_path(const ModInfo *m, const char *path, char *out, size_t n);
 int mod_path_color(const char *path, char *fighter, size_t n, int *color);
 /* The fighter a path is of (its color's, or fighter/<f>/... without one): 1 if it is one's */
 int mod_path_fighter(const char *path, char *fighter, size_t n);
+/* Whether mod m's config.json lists path under "new-dir-files" (case-insensitive): 1 yes, 0 no */
+int mod_config_has_new_file(const char *root, const ModInfo *m, const char *path);
 
 /* The actions; each 1 done (and the list read again), else 0 with why into err */
 int mod_set_enabled(ModList *l, int i, int on, char *err, size_t n);   /* the folder renamed, '.' added or taken off */

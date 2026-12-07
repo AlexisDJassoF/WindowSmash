@@ -46,6 +46,7 @@ typedef struct ModNet {
     void (*part)(const ModRoute *to, const void *p, size_t n);    /* a MODPART's body back where a MODGET came from */
     int (*fight)(void);                                           /* this game is in a fight now */
     int (*reachable)(uint32_t host);                              /* the host's files can come (a direct path, or a private room's relay); NULL yes */
+    int (*peer_name)(const ModRoute *from, char *out, size_t n);  /* player name for a MODGET sender (optional; NULL: unknown) */
 } ModNet;
 void mod_sync_init(const ModNet *net);
 
@@ -71,6 +72,17 @@ void mod_host_set(const ModHost *h);
 int mod_host_ready(void);      /* the manifest is made */
 /* (tests, the log) bytes given so far, MODGETs not answered for a fight */
 void mod_host_stats(uint64_t *bytes, uint64_t *paused);
+
+#define MOD_HOST_ACTIVE_MS 4000
+typedef struct ModHostActivity {
+    int active;                 /* 1 while a peer downloaded or hit pause within MOD_HOST_ACTIVE_MS */
+    int paused;                 /* 1 while transfers are paused because the host is in a fight */
+    int peers;                  /* distinct peers active within MOD_HOST_ACTIVE_MS */
+    uint64_t bytes;             /* bytes sent during the current transfer burst */
+    char peer[MANI_NAME + 1];   /* most recent peer's name, or "" if unknown */
+} ModHostActivity;
+/* Non-blocking snapshot of peers downloading this host's mods (for the in-game host banner) */
+void mod_host_activity(ModHostActivity *out);
 
 /* ---- who joins ---- */
 enum { MQ_IDLE, MQ_ASKING, MQ_GOT, MQ_NONE, MQ_BAD };

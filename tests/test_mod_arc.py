@@ -678,6 +678,111 @@ class ModArcTests(unittest.TestCase):
         self.assertIn('the table from', log3)
         self.assertEqual(check3.get(base.format(1) + '.nus3bank'), got)
 
+    def test_regional_reshare_keeps_original_bytes(self):
+        # Replacing a regional own file whose region 0 is an empty placeholder (voices like vc_gaogaen,
+        # motions like Sonic c00's j02win1) must give its load-type-0 dependents the source's real
+        # regional bytes (not a 0-byte zstd FileData, which made ResService hang battle loading).
+        from arc import hash40, zstd_decompress
+
+        def region2_bytes(path):
+            w = self.arc.files_by_path().get((hash40(path), 2))
+            if not w or not w[1]:
+                return None
+            raw = self.arc.read(w[0], w[1])
+            return zstd_decompress(raw) if w[3] & 3 else raw
+
+        # Case 1: regional voice (us_en is stored uncompressed -> reshared as a zstd frame in SEG_MEM)
+        vc_src = 'sound/bank/fighter_voice/vc_gaogaen.nus3audio'
+        vc_orig = region2_bytes(vc_src)
+        if vc_orig is None:
+            self.skipTest('no Incineroar regional voice in this data.arc')
+        mine_vc = os.urandom(6000)
+        self.put('Zangief', vc_src, mine_vc)
+        check, log = self.build()
+        self.assertIsNotNone(check, log)
+        self.assertEqual(check.get(vc_src), mine_vc, log)
+        for c in range(8):
+            p = f'sound/bank/fighter_voice/vc_gaogaen_c{c:02d}.nus3audio'
+            loc = check.locate(p)
+            self.assertIsNotNone(loc, p)
+            self.assertGreater(loc[1], 0, f'{p}: empty FileData {loc}\n{log}')
+            self.assertGreater(loc[2], 0, f'{p}: zero size {loc}\n{log}')
+            self.assertEqual(check.get(p), vc_orig, p)
+
+        # Case 2: regional non-sound motion (us_en is zstd-compressed -> reshared via SEG_ARC)
+        motion = 'fighter/sonic/motion/body/c{:02d}/j02win1.nuanmb'
+        mot_orig = region2_bytes(motion.format(0))
+        if mot_orig is None:
+            self.skipTest('no Sonic regional win motion in this data.arc')
+        mine_mot = os.urandom(4000)
+        self.put('Sonic', motion.format(0), mine_mot)
+        for env in ({}, {'SSBU_MODS_VOICES': '0'}):
+            check, log = self.build(**env)
+            self.assertIsNotNone(check, log)
+            self.assertEqual(check.get(motion.format(0)), mine_mot, log)
+            for c in range(1, 8):
+                p = motion.format(c)
+                loc = check.locate(p)
+                self.assertIsNotNone(loc, p)
+                self.assertGreater(loc[1], 0, f'{p}: empty FileData {loc} (env={env})\n{log}')
+                self.assertEqual(check.get(p), mot_orig, f'{p} (env={env})')
+
+    def test_moved_folder_does_not_clobber_same_folder_filedata(self):
+        # Mega Man c07 ("X over Mega Man"): child k=84 (met_bruce_001_col.nutexb) gets a fresh FileData
+        # because its slot fstart + 84 is already owned by child k=247 of the same folder. When config.json
+        # adds new files and moves the folder's FileData, plan_adds must not overwrite k=247's slot with k=84.
+        import json
+        from arc import hash40, LOW40, zstd_decompress
+        mod_tex = 'fighter/rockman/model/bruce/c07/met_bruce_001_col.nutexb'
+        new_tex = 'fighter/rockman/model/bruce/c07/hair_bruce_001_col.nutexb'
+        if not self.arc.locate(mod_tex) or self.arc.locate(new_tex):
+            self.skipTest('no Mega Man c07 Bruce model in this data.arc')
+        mine_mod, mine_new = os.urandom(5000), os.urandom(3000)
+        self.put('MegaX', mod_tex, mine_mod)
+        self.put('MegaX', new_tex, mine_new)
+        self.put('MegaX', 'config.json', json.dumps({'new-dir-files': {'fighter/rockman/c07': [new_tex]}}).encode())
+        check, log = self.build()
+        self.assertIsNotNone(check, log)
+        self.assertEqual(check.get(mod_tex), mine_mod, log)
+        self.assertEqual(check.get(new_tex), mine_new, log)
+
+        dirs = {check._entry('dir_hash_to_info', i, '<Q')[0] & LOW40: check._entry('dir_hash_to_info', i, '<Q')[0] >> 40
+                for i in range(check.tab['dir_hash_to_info'][2])}
+        d = dirs[hash40('fighter/rockman/c07')]
+        h0, _, _, _, start, count = check._entry('dirs', d, '<QQQQII')
+        folder = h0 >> 40
+        _, _, f_size, f_start, f_count, _ = check._entry('folder_offsets', folder, '<QIIIII')
+        _, _, _, _, ostart, ocount = self.arc._entry('dirs', d, '<QQQQII')
+
+        # Every child in this folder has its own FileData in [f_start, f_start + f_count), in ascending offset order
+        seen, ends = {}, []
+        for k in range(count):
+            _, _, i2d, _ = check._entry('infos', start + k, '<4I')
+            f, dd, fl = check._entry('info_to_datas', i2d, '<3I')
+            if f != folder:
+                continue
+            off4, stored, size, dflags = check._entry('datas', dd, '<4I')
+            if (fl >> 24) == 1:
+                self.assertGreaterEqual(dd, f_start, f'k={k}: dd={dd} < f_start={f_start}')
+                self.assertLess(dd, f_start + f_count, f'k={k}: dd={dd} >= f_start+f_count')
+                self.assertNotIn(dd, seen, f'children k={seen.get(dd)} and k={k} share dd={dd}')
+                seen[dd] = k
+            if stored:
+                ends.append((off4 * 4, off4 * 4 + stored))
+        self.assertEqual(ends, sorted(ends), 'folder offsets out of child order')
+        self.assertLessEqual(ends[-1][1], f_size)
+
+        # Specifically verify child k=247 kept its original bytes intact
+        _, _, oi2d, _ = self.arc._entry('infos', ostart + 247, '<4I')
+        ooff, ostored, _, odflags = self.arc._data(oi2d)
+        orig_raw = self.arc.read(ooff, ostored)
+        orig_247 = zstd_decompress(orig_raw) if odflags & 3 else orig_raw
+        _, _, ni2d, _ = check._entry('infos', start + 247, '<4I')
+        noff, nstored, _, ndflags = check._data(ni2d)
+        new_raw = check.read(noff, nstored)
+        new_247 = zstd_decompress(new_raw) if ndflags & 3 else new_raw
+        self.assertEqual(new_247, orig_247)
+
     def test_cache(self):
         path = SHARED.format(0)
         if not self.arc.locate(path):

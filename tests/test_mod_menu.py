@@ -309,6 +309,30 @@ class ModMenuTests(unittest.TestCase):
         self.assertFalse((self.mods / 'windowsmash.toml').exists())
         self.assertIn('fighter/wiifit/param/vl.prc', self.load())
 
+    def test_colorless_fighter_audio_and_effect_paths_follow_off(self):
+        # Colorless fighter voice/sfx/effect/camera paths belong to that fighter: turning any color off
+        # excludes them too, and a voice-only mod is filed under that fighter's roster tile.
+        shared = [
+            'sound/bank/fighter_voice/vc_gaogaen.nus3audio',
+            'sound/bank/fighter_voice/vc_gaogaen+us_en.nus3audio',
+            'sound/bank/fighter/se_gaogaen.nus3audio',
+            'effect/fighter/gaogaen/ef_gaogaen.eff',
+            'camera/fighter/gaogaen/j02win1.nuanmb',
+        ]
+        self.mod('Zangief', [f'fighter/gaogaen/model/body/c{c:02d}/model.numdlb' for c in (0, 6)] + shared)
+        got = self.load()
+        for p in shared:
+            self.assertEqual(got.get(p), 'Zangief', p)
+        got = self.load('Zangief', 0, 1)   # color 0 off -> all colorless gaogaen files off too
+        self.assertEqual(got.get('fighter/gaogaen/model/body/c06/model.numdlb'), 'Zangief')
+        for p in shared:
+            self.assertNotIn(p, got, p)
+        # A voice-only mod without model files still lands on Incineroar's tile (not Other)
+        self.mod('Voice Only', ['sound/bank/fighter_voice/vc_gaogaen.nus3audio'])
+        out = self.run_menu()
+        self.assertEqual(out['sums']['Incineroar'][0], 2)
+        self.assertNotIn('Other', out['sums'])
+
     def test_every_color_off_loads_nothing(self):
         self.skin('Only', color=2)
         self.load('Only', 2, 1)

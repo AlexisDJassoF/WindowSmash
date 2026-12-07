@@ -50,6 +50,24 @@ static uint8_t *enc;
 static size_t enc_n;
 static uint64_t enc_hash;
 static uint64_t given, paused_gets;
+typedef struct HostPeer { ModRoute route; uint64_t seen; char name[MANI_NAME + 1]; } HostPeer;
+#define HOST_PEERS 8
+static HostPeer host_peers[HOST_PEERS];
+static uint64_t burst_bytes, last_active_ms, last_sent_ms, last_paused_ms;
+
+static void note_peer(const ModRoute *from, uint64_t now, const char *pname) {   /* (host_lock held) */
+    if (last_active_ms && now > last_active_ms && now - last_active_ms > MOD_HOST_ACTIVE_MS) burst_bytes = 0;
+    last_active_ms = now;
+    int slot = -1, oldest = 0;
+    for (int i = 0; i < HOST_PEERS; i++) {
+        if (host_peers[i].seen && host_peers[i].route.ip == from->ip && host_peers[i].route.port == from->port) { slot = i; break; }
+        if (host_peers[i].seen < host_peers[oldest].seen) oldest = i;
+    }
+    if (slot < 0) { slot = oldest; memset(&host_peers[slot], 0, sizeof host_peers[slot]); }
+    host_peers[slot].route = *from;
+    host_peers[slot].seen = now;
+    if (pname && *pname) snprintf(host_peers[slot].name, sizeof host_peers[slot].name, "%s", pname);
+}
 
 static void build_thread(void *unused) {
     (void)unused;
@@ -105,7 +123,13 @@ static void serve_thread(void *unused);
 void mod_host_set(const ModHost *h) {
     static int serving;
     mod_lock(&host_lock);
-    if (!h) { hosting = 0; mod_unlock(&host_lock); return; }
+    if (!h) {
+        hosting = 0;
+        burst_bytes = last_active_ms = last_sent_ms = last_paused_ms = 0;
+        memset(host_peers, 0, sizeof host_peers);
+        mod_unlock(&host_lock);
+        return;
+    }
     int again = !hosting || !same_host(&host, h) || (!ready && !building);
     host = *h;
     hosting = 1;
@@ -130,6 +154,29 @@ void mod_host_stats(uint64_t *bytes, uint64_t *paused) {
     if (bytes) *bytes = given;
     if (paused) *paused = paused_gets;
     mod_unlock(&host_lock);
+}
+
+void mod_host_activity(ModHostActivity *out) {
+    memset(out, 0, sizeof *out);
+    uint64_t now = mod_now_ms();
+    mod_lock(&host_lock);
+    if (hosting && last_active_ms && now >= last_active_ms && now - last_active_ms <= MOD_HOST_ACTIVE_MS) {
+        int newest = -1;
+        for (int i = 0; i < HOST_PEERS; i++) {
+            if (!host_peers[i].seen || now < host_peers[i].seen || now - host_peers[i].seen > MOD_HOST_ACTIVE_MS) continue;
+            out->peers++;
+            if (newest < 0 || host_peers[i].seen > host_peers[newest].seen) newest = i;
+        }
+        if (out->peers > 0) {
+            out->active = 1;
+            out->bytes = burst_bytes;
+            if (newest >= 0 && host_peers[newest].name[0]) snprintf(out->peer, sizeof out->peer, "%s", host_peers[newest].name);
+            out->paused = last_paused_ms && last_paused_ms >= last_sent_ms && now >= last_paused_ms &&
+                          now - last_paused_ms <= MOD_HOST_ACTIVE_MS;
+        }
+    }
+    mod_unlock(&host_lock);
+    if (out->active && net.fight && net.fight()) out->paused = 1;
 }
 
 static void answer_query(uint32_t src, const uint8_t *p, size_t n) {
@@ -179,8 +226,12 @@ void mod_sync_get(const ModRoute *from, const uint8_t *p, size_t n) {
     if (n < 14) return;
     Get g = {*from, get64(p), get32(p + 8), get16(p + 12)};
     if (!g.count || g.count > MOD_WINDOW) return;
+    char pname[MANI_NAME + 1] = "";
+    if (net.peer_name) net.peer_name(from, pname, sizeof pname);
+    uint64_t now = mod_now_ms();
     mod_lock(&host_lock);
     if (!hosting) { mod_unlock(&host_lock); return; }
+    note_peer(from, now, pname);
     int dup = 0;
     for (unsigned i = gets_tail; i != gets_head && !dup; i++) {
         const Get *q = &gets[i % GETS];
@@ -223,8 +274,10 @@ static void serve_thread(void *unused) {
         if (net.fight && net.fight()) {   /* (a fight: not a byte meanwhile - who asks waits) */
             put32(out + 8, MOD_PAUSED);
             net.part(&g.to, out, 12);
+            uint64_t now = mod_now_ms();
             mod_lock(&host_lock);
             paused_gets++;
+            last_paused_ms = last_active_ms = now;
             mod_unlock(&host_lock);
             continue;
         }
@@ -249,8 +302,11 @@ static void serve_thread(void *unused) {
             if (rate) tokens -= (double)len;
             put32(out + 8, b);
             net.part(&g.to, out, 12 + len);
+            uint64_t now = mod_now_ms();
             mod_lock(&host_lock);
             given += len;
+            burst_bytes += len;
+            last_sent_ms = last_active_ms = now;
             mod_unlock(&host_lock);
         }
     }

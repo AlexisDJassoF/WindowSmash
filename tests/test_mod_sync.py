@@ -79,6 +79,11 @@ class SyncTests(unittest.TestCase):
                 out['done'] = dict(state=int(w[1]), failed=int(w[2]), ms=int(w[3]), given=int(w[4]), paused=int(w[5]), saw_pause=int(w[6]))
             elif w[0] == 'gameplay':
                 out['gameplay'] = (int(w[1]), line.split(' ', 2)[2] if len(w) > 2 else '')
+            elif w[0] == 'host_activity':
+                out['host_activity'] = dict(saw_active=int(w[1]), saw_paused=int(w[2]), active=int(w[3]),
+                                            peers=int(w[4]), bytes=int(w[5]), peer=w[6])
+            elif w[0] == 'host_after_stop':
+                out['host_after_stop'] = int(w[1])
         return out
 
     def blobs_ok(self, want):
@@ -99,6 +104,19 @@ class SyncTests(unittest.TestCase):
         self.assertEqual({h: r for h, (r, _) in out['files'].items()}, {h: self.OK for h in want})
         self.blobs_ok(want)
         self.assertIn('[mods] room manifest (private room): 2 mods', out['log'])
+        act = out['host_activity']
+        self.assertEqual((act['saw_active'], act['active'], act['peers'], act['peer']), (1, 1, 1, 'Joiner'))
+        self.assertGreaterEqual(act['bytes'], 300_000)
+        self.assertEqual(out['host_after_stop'], 0)
+
+    def test_host_activity_reports_paused_during_fight(self):
+        self.two_mods(size=100_000)
+        out = self.run_sync(FIGHT=1.5)
+        self.assertEqual(out['done']['state'], self.DONE)
+        self.assertGreater(out['done']['paused'], 0)
+        self.assertEqual(out['host_activity']['saw_active'], 1)
+        self.assertEqual(out['host_activity']['saw_paused'], 1)
+        self.assertEqual(out['host_activity']['peer'], 'Joiner')
 
     def test_a_big_manifest_in_many_chunks(self):
         files = {f'fighter/mario/model/body/c0{i % 8}/part{i:04d}_with_a_long_name_to_make_the_manifest_big.numdlb': bytes([i % 256]) * (i + 1)

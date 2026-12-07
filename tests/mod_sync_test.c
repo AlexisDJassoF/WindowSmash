@@ -91,6 +91,11 @@ static void net_part(const ModRoute *to, const void *p, size_t n) {
     push(2, HOST_IP, to->ip, copy, n);
 }
 static int net_fight(void) { return mod_now_ms() < fight_until; }
+static int net_peer_name(const ModRoute *from, char *out, size_t n) {
+    (void)from;
+    snprintf(out, n, "Joiner");
+    return 1;
+}
 
 int main(int argc, char **argv) {
     if (argc < 4) return 2;
@@ -100,7 +105,7 @@ int main(int argc, char **argv) {
     if ((v = getenv("LOSS"))) loss = atof(v);
     started = mod_now_ms();
     if ((v = getenv("FIGHT"))) fight_until = started + (uint64_t)(atof(v) * 1000);
-    ModNet n = {net_data, net_get, net_part, net_fight, NULL};
+    ModNet n = {net_data, net_get, net_part, net_fight, NULL, net_peer_name};
     mod_sync_init(&n);
     mod_thread(deliver, NULL);
     int lobby = !strcmp(scenario, "lobby");
@@ -168,10 +173,14 @@ int main(int argc, char **argv) {
     uint64_t t0 = mod_now_ms();
     mod_fetch_start(from, blobs, q, nq, o, no);
     FetchStatus st;
-    int saw_pause = 0;
+    int saw_pause = 0, host_saw_active = 0, host_saw_paused = 0;
     for (;;) {
         mod_fetch_status(&st);
         saw_pause |= st.paused;
+        ModHostActivity act;
+        mod_host_activity(&act);
+        host_saw_active |= act.active;
+        host_saw_paused |= act.active && act.paused;
         if (st.state != FS_RUNNING) break;
         if (st.total && st.done * 4 >= st.total) {
             if (!strcmp(scenario, "cancel")) mod_fetch_cancel();
@@ -186,6 +195,13 @@ int main(int argc, char **argv) {
     }
     uint64_t given = 0, paused = 0;
     mod_host_stats(&given, &paused);
+    ModHostActivity end_act;
+    mod_host_activity(&end_act);
+    printf("host_activity %d %d %d %d %llu %s\n", host_saw_active, host_saw_paused, end_act.active, end_act.peers,
+           (unsigned long long)end_act.bytes, end_act.peer[0] ? end_act.peer : "-");
+    mod_host_set(NULL);
+    mod_host_activity(&end_act);
+    printf("host_after_stop %d\n", end_act.active);
     printf("done %d %d %llu %llu %llu %d\n", st.state, st.failed, (unsigned long long)(mod_now_ms() - t0), (unsigned long long)given,
            (unsigned long long)paused, saw_pause);
     mani_free(&m);

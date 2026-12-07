@@ -15,7 +15,7 @@ CC = shutil.which('clang') or shutil.which('cc') or shutil.which('gcc')
 VOICE = 'sound/bank/fighter_voice'
 APPLIED, FIXABLE, WARNING = 0, 1, 2
 NONE, RENAME, REPLACE, ADD, HIDE = range(5)
-REGION, NO_SLOT, OWN_BANK, TRACKS, DAMAGED, ALL_COLORS, CHEER, DATABASE = range(1, 9)
+REGION, NO_SLOT, OWN_BANK, TRACKS, DAMAGED, ALL_COLORS, CHEER, DATABASE, EMPTY, MISSING_TEX, OLD_PRC = range(1, 12)
 
 
 def section(magic, data):
@@ -215,6 +215,51 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual([f[1] for f in self.report()['Miku']], [ALL_COLORS])
         (self.mods / 'windowsmash.toml').write_text('[mod."Miku"]\n' + ''.join(f'lucina.c{c:02d} = "off"\n' for c in range(1, 8)))
         self.assertEqual(self.report()['Miku'], [])   # (they are not loaded: mod_path_off)
+
+    def test_colors_off_exclude_colorless_fighter_audio_and_effects(self):
+        # Colorless fighter voices/sfx/effects/cameras belong to that fighter, so turning a color off
+        # excludes them via mod_path_off instead of leaking them into data.arc.
+        shared = {
+            f'{VOICE}/vc_gaogaen.nus3audio': audio(36),
+            f'{VOICE}/vc_gaogaen+us_en.nus3audio': audio(36),
+            'sound/bank/fighter/se_gaogaen.nus3audio': audio(36),
+            'effect/fighter/gaogaen/ef_gaogaen.eff': b'e',
+            'camera/fighter/gaogaen/j02win1.nuanmb': b'c',
+        }
+        self.mod('Zangief', {f'fighter/gaogaen/model/body/c{c:02d}/model.numdlb': b'm' for c in (0, 6)} | shared)
+        files = self.load()[0]
+        for p in shared:
+            self.assertIn(p, files, p)
+        (self.mods / 'windowsmash.toml').write_text('[mod."Zangief"]\ngaogaen.c00 = "off"\n')
+        files = self.load()[0]
+        self.assertIn('fighter/gaogaen/model/body/c06/model.numdlb', files)
+        for p in shared:
+            self.assertNotIn(p, files, p)
+        self.assertNotIn(ALL_COLORS, [f[1] for f in self.report()['Zangief']])
+
+    def test_hang_risks_detected_before_play(self):
+        import json
+        # 1. Empty 0-byte file (damaged download)
+        self.mod('Half', {'fighter/mario/model/body/c00/model.numdlb': b''})
+        self.assertEqual([f[1] for f in self.report()['Half']], [EMPTY])
+
+        # 2. Material naming a new texture missing from config.json (and cleared once added)
+        mat = 'fighter/inkling/model/body/c06/model.numatb'
+        tex = 'fighter/inkling/model/body/c06/def_inkling_new_emi.nutexb'
+        self.mod('NoCfg', {mat: b'\x00' * 16 + b'def_inkling_new_emi\x00' + b'\x00' * 8, tex: b't' * 100})
+        self.assertEqual([f[1] for f in self.report()['NoCfg']], [MISSING_TEX])
+        (self.mods / 'NoCfg' / 'config.json').write_text(json.dumps({'new-dir-files': {'fighter/inkling/c06': [tex]}}))
+        self.assertEqual(self.report()['NoCfg'], [])
+
+        # 3. .prc from another game version (missing hash40 keys compared to game's .prc)
+        def make_prc(keys):
+            return b'paracobn' + struct.pack('<II', len(keys) * 8, 0) + b''.join(struct.pack('<Q', k) for k in keys)
+        prc = 'fighter/common/param/effect.prc'
+        self.put(self.game, prc, make_prc([11, 22, 33]))
+        self.mod('OldPrc', {prc: make_prc([11, 22])})
+        self.assertEqual([f[1] for f in self.report()['OldPrc']], [OLD_PRC])
+        self.mod('GoodPrc', {prc: make_prc([11, 22, 33])})
+        self.assertEqual(self.report()['GoodPrc'], [])
 
     def test_a_fighter_with_a_bank_of_its_own_per_color(self):
         self.mod('Rebecca', {f'{VOICE}/vc_bayonetta_c07.nus3audio': audio(55)})

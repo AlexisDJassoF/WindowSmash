@@ -611,7 +611,8 @@ static void open_tile(ModMenu *m, int tile);
 /* "own sound bank x2, region suffix" - its report's findings of kind (fixable or warning), by rule */
 static void findings_list(const ModReport *r, int kind, char *out, unsigned n) {
     static const char *const RULE[] = {"", "region suffix (+us_en...)", "voice of no color", "a sound bank of its own", "sounds missing",
-                                       "a damaged sound file", "files for every color", "a crowd cheer", "game databases it cannot fill"};
+                                       "a damaged sound file", "files for every color", "a crowd cheer", "game databases it cannot fill",
+                                       "an empty file", "a texture missing from config.json", "a param file for another game version"};
     int count[NR_LAST + 1] = {0};
     for (int i = 0; i < r->n; i++)
         if (r->v[i].kind == kind && r->v[i].rule > 0 && r->v[i].rule <= NR_LAST) count[r->v[i].rule]++;

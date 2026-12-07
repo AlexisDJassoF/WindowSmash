@@ -213,6 +213,49 @@ static unsigned char *mod_file(const ModInfo *m, const char *root, int k, size_t
     return read_all(p, n);
 }
 
+static long mod_file_size(const ModInfo *m, const char *root, int k) {
+    char p[4096];
+    snprintf(p, sizeof p, "%s/%s/%s", root, m->dir, m->real[k]);
+    FILE *f = fopen(p, "rb");
+    if (!f) return -1;
+    long sz = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
+    fclose(f);
+    return sz;
+}
+
+static int cmp_u64_norm(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* Number of hash40 keys in the game's .prc ("paracobn") missing from the mod's (0 if not both .prc) */
+static int prc_missing_count(const unsigned char *orig, size_t osz, const unsigned char *mine, size_t msz) {
+    if (osz < 16 || msz < 16 || memcmp(orig, "paracobn", 8) || memcmp(mine, "paracobn", 8)) return 0;
+    uint32_t on_bytes, mn_bytes;
+    memcpy(&on_bytes, orig + 8, 4);
+    memcpy(&mn_bytes, mine + 8, 4);
+    size_t on = on_bytes / 8, mn = mn_bytes / 8;
+    if (16 + on * 8 > osz || 16 + mn * 8 > msz) return 0;
+    uint64_t *mk = malloc(sizeof *mk * (mn ? mn : 1));
+    if (!mk) return 0;
+    for (size_t i = 0; i < mn; i++) memcpy(&mk[i], mine + 16 + i * 8, 8);
+    qsort(mk, mn, sizeof *mk, cmp_u64_norm);
+    int missing = 0;
+    for (size_t i = 0; i < on; i++) {
+        uint64_t key;
+        memcpy(&key, orig + 16 + i * 8, 8);
+        size_t lo = 0, hi = mn;
+        while (lo < hi) {
+            size_t mid = (lo + hi) / 2;
+            if (mk[mid] < key) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo >= mn || mk[lo] != key) missing++;
+    }
+    free(mk);
+    return missing;
+}
+
 static int find_path(const ModInfo *m, const char *path) {
     for (int k = 0; k < m->npaths; k++) if (!strcmp(m->paths[k], path)) return k;
     return -1;
@@ -274,6 +317,56 @@ int mod_normalize_analyze(const ModInfo *m, const char *root, ModReport *out) {
                 !strcmp(f, m->fighter) && strncmp(p, "sound/", 6))
                 ok = add(r, k, NR_ALL_COLORS, NF_WARNING, NFIX_NONE, NULL, "%s is of no color: it changes every color of %s", p,
                          mod_fighter_name(m->fighter));
+            if (ok && strncmp(p, "stream;", 7) && strncmp(p, "stream:", 7) && !mod_path_off(m, p)) {
+                size_t l = strlen(p);
+                long sz = mod_file_size(m, root, k);
+                if (sz == 0) {
+                    ok = add(r, k, NR_EMPTY, NF_WARNING, NFIX_NONE, NULL, "%s is empty (0 bytes): it will not load (damaged download?)", p);
+                } else if (sz > 0 && mod_game_file_hook) {
+                    const char *slash = strrchr(p, '/');
+                    if (!strncmp(p, "fighter/", 8) && strstr(p, "/model/") && slash && l > 7 && !strcmp(p + l - 7, ".nutexb")) {
+                        uint64_t gn = 0;
+                        void *gb = mod_game_file_hook(p, &gn);
+                        int in_game = gb != NULL;
+                        free(gb);
+                        if (!in_game && !mod_config_has_new_file(root, m, p)) {
+                            size_t dl = (size_t)(slash - p) + 1, nl = l - dl - 7;
+                            int named = 0;
+                            for (int j = 0; j < m->npaths && !named; j++) {
+                                const char *e = m->paths[j];
+                                size_t el = strlen(e);
+                                if (strncmp(e, p, dl) || strchr(e + dl, '/') || el < 7 || strcmp(e + el - 7, ".numatb") || mod_path_off(m, e))
+                                    continue;
+                                size_t mn = 0;
+                                unsigned char *mat = mod_file(m, root, j, &mn);
+                                if (mat) {
+                                    for (size_t i = 0; i + nl < mn && !named; i++)
+                                        named = !memcmp(mat + i, slash + 1, nl) && mat[i + nl] == 0 &&
+                                                (i == 0 || mat[i - 1] < 0x20 || mat[i - 1] >= 0x7F);
+                                    free(mat);
+                                }
+                            }
+                            if (named)
+                                ok = add(r, k, NR_MISSING_TEX, NF_WARNING, NFIX_NONE, NULL,
+                                         "%s: material needs this new texture, which config.json does not add (game's model kept to avoid a hang)", p);
+                        }
+                    } else if (l > 4 && !strcmp(p + l - 4, ".prc")) {
+                        uint64_t gn = 0;
+                        unsigned char *orig = mod_game_file_hook(p, &gn);
+                        if (orig) {
+                            size_t mn = 0;
+                            unsigned char *mine = mod_file(m, root, k, &mn);
+                            int missing = mine ? prc_missing_count(orig, (size_t)gn, mine, mn) : 0;
+                            free(mine);
+                            if (missing > 0)
+                                ok = add(r, k, NR_OLD_PRC, NF_WARNING, NFIX_NONE, NULL,
+                                         "%s was made for another version of the game (%d key%s missing): game's kept to avoid a hang",
+                                         p, missing, missing == 1 ? "" : "s");
+                            free(orig);
+                        }
+                    }
+                }
+            }
             continue;
         }
         char served[300];

@@ -41,6 +41,7 @@
 #include "mod_fetch.h"
 #include "mod_menu.h"
 #include "mod_room.h"
+#include "mod_sync.h"
 #include "net.h"
 #include "net_discover.h"
 #include "net_menu.h"
@@ -1044,6 +1045,30 @@ static int room_modal_build(unsigned w, unsigned h) {
     return 1;
 }
 
+/* Non-blocking top banner when a peer is downloading this host's mods (never captures input). */
+static int host_download_banner(unsigned w, unsigned h) {
+    ModHostActivity a;
+    mod_host_activity(&a);
+    if (!a.active) return 0;
+    RoomView v;
+    memset(&v, 0, sizeof v);
+    v.show = 2;
+    v.progress = -1;
+    char who[MANI_NAME + 1] = "";
+    if (a.peer[0]) mod_ascii(a.peer, who, sizeof who);
+    if (a.peers > 1) snprintf(v.title, sizeof v.title, "%d players downloading your mods", a.peers);
+    else if (who[0]) snprintf(v.title, sizeof v.title, "%s is downloading your mods", who);
+    else snprintf(v.title, sizeof v.title, "A player is downloading your mods");
+    char sent[32];
+    if (a.bytes >= 10ull << 20) snprintf(sent, sizeof sent, "%llu MB", (unsigned long long)((a.bytes + (1 << 19)) >> 20));
+    else if (a.bytes >= 1 << 20) snprintf(sent, sizeof sent, "%.1f MB", a.bytes / 1048576.0);
+    else snprintf(sent, sizeof sent, "%llu KB", (unsigned long long)((a.bytes + 1023) >> 10));
+    if (a.paused) snprintf(v.status, sizeof v.status, "paused during fight (%s sent)", sent);
+    else snprintf(v.status, sizeof v.status, "%s sent", sent);
+    overlay_build_room(w, h, &v);
+    return 1;
+}
+
 int menu_modal_build(unsigned w, unsigned h) {
     mod_room_tick();   /* (a lobby's room just entered: its host asked; the download behind the game) */
     const char *note = mod_room_note();
@@ -1054,6 +1079,7 @@ int menu_modal_build(unsigned w, unsigned h) {
         RoomView v;
         mod_room_view(&v);
         if (v.show == 2) { overlay_build_room(w, h, &v); return 1; }   /* (the download's line) */
+        if (host_download_banner(w, h)) return 1;                    /* (host: peer downloading mods, non-blocking) */
         return 0;
     }
     if (!modal.open) modal_open();
