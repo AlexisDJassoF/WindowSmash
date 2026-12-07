@@ -303,7 +303,7 @@ class ManifestTests(unittest.TestCase):
 
     def test_counts_that_do_not_add_up(self):
         self.assertIn('refused', self.parse(encode([visual()], nfiles=3)))
-        self.assertIn('refused', self.parse(encode([visual()] * 129)))
+        self.assertNotIn('refused', self.parse(encode([visual()] * 255)))   # (255: the most the mods' count u8 says)
         self.assertIn('refused', self.parse(encode([visual()], host_id=0)))
         self.assertIn('refused', self.parse(b'SNMF\x04' + encode([visual()])[5:]))   # (another version)
 
@@ -330,10 +330,20 @@ class ManifestTests(unittest.TestCase):
             self.assertEqual(m['mods'][0]['why'], 'kept', bad['name'])
             self.assertTrue(m['mods'][1]['why'].startswith('dropped:'), (bad['name'], m['mods'][1]['why']))
 
+    def test_host_total_chosen_or_none(self):
+        for i in range(3):
+            self.mod(f'Skin{i}', [f'fighter/mario/model/body/c0{i}/model.numdlb'], data=bytes(1 << 20))
+        m, log = self.build(TEST_TOTAL=str(int(2.5 * (1 << 20))))   # (room_mods_size: 2.5 MB here)
+        self.assertEqual([x['name'] for x in m['mods']], ['Skin0', 'Skin1'])
+        self.assertIn('Skin2: over 20000 files or 2 MB in all', log)
+        m, log = self.build(TEST_TOTAL='none')
+        self.assertEqual(m['nmods'], 3)
+        self.assertNotIn('in all with the mods before it', log)
+
     def test_room_total(self):
         big = [dict(visual(f'Big{i}'), files=[(f'fighter/mario/model/body/c0{i % 8}/a{i}.numdlb', 120 << 20, sha(str(i).encode()))]) for i in range(35)]
         m = self.parse(encode(big))
-        self.assertEqual([x['why'] == 'kept' for x in m['mods']], [True] * 34 + [False])   # (34 x 120 MB fit in 4 GB, the 35th does not)
+        self.assertEqual([x['why'] == 'kept' for x in m['mods']], [True] * 35)   # (the host chose the total: who joins takes it)
 
     def test_the_paths_decide_the_kind(self):
         m = self.parse(encode([dict(visual('Sneaky', PARAM), fighter='mario')]))

@@ -53,7 +53,9 @@ int main(int argc, char **argv) {
             }
         int lobby = 0, share = 1;
         for (int i = 4; i < argc; i++) lobby |= !strcmp(argv[i], "lobby"), share &= strcmp(argv[i], "off") != 0;
-        ManiOptions o = {0x1122334455667788ull, "Alexis", lobby, share, getenv("HASH_CACHE")};
+        const char *t = getenv("TEST_TOTAL");   /* (the host's room_mods_size, in bytes; "none": no limit) */
+        ManiOptions o = {0x1122334455667788ull, "Alexis", lobby, share, getenv("HASH_CACHE"),
+                         !t ? 0 : !strcmp(t, "none") ? MANI_NO_LIMIT : strtoull(t, NULL, 10)};
         Manifest m;
         if (!mani_build(&m, &l, &o)) return 1;
         uint8_t *b;

@@ -6,7 +6,7 @@
 # own data, romfs_patch.bin. dump/modules/romfs.cfg says where those files are. On the first run
 # (or when one has moved) the launchers look for each by name and size, and write that down:
 # they search this folder, ./game, VMware's shared folders (/mnt/hgfs), /media, /mnt and your
-# home folder. SSBU_NCA=<path> (the NCA) and SSBU_ROMFS_PATCH=<path> (romfs_patch.bin) name a
+# home folder (GAME_SEARCH_DIRS: other places). SSBU_NCA=<path> (the NCA) and SSBU_ROMFS_PATCH=<path> (romfs_patch.bin) name a
 # file outright.
 
 # Filled in by tools/linux/package_linux.py: "plain" (the RomFS in place in the NCA, from byte
@@ -43,14 +43,33 @@ romfs_cfg_paths() {
 }
 
 find_game_data() {
-    local cfg=dump/modules/romfs.cfg old=() paths=() i=0 var name size windir path d text
+    # FIND_GAME_QUIET=1 (the AppImage's preflight check, scripts/preflight.sh): nothing printed, every
+    # file looked for, and what is missing left in GAME_MISSING, a line each:
+    #   <variable naming it outright>|<name>|<size in bytes>|<a file of that name, of another size>
+    # (GAME_ERROR: a problem that is not a missing file). While a file is searched for,
+    # game_search_started <name> is called if it is defined.
+    local cfg=dump/modules/romfs.cfg old=() paths=() i=0 var name size windir path d text other
+    local quiet=${FIND_GAME_QUIET:-}
+    # (where to look, in order; GAME_SEARCH_DIRS, an array, says otherwise: the AppImage's check)
+    local dirs=("$PWD" "$PWD/game" /mnt/hgfs /media /mnt "$HOME")
+    [ -n "${GAME_SEARCH_DIRS+x}" ] && dirs=("${GAME_SEARCH_DIRS[@]}")
+    GAME_MISSING= GAME_ERROR=
     if [ "$ROMFS_KIND" = layered ] && [ ! -f "$ROMFS_MAP" ]; then
-        echo "$ROMFS_MAP is missing: copy the whole ssbu-linux folder again."
+        GAME_ERROR="$ROMFS_MAP is missing: copy the whole ssbu-linux folder again."
+        [ -n "$quiet" ] || echo "$GAME_ERROR"
         return 1
     fi
     mapfile -t old < <(romfs_cfg_paths)
     while IFS='|' read -r var name size windir; do
         path="${!var}"
+        if [ -n "$quiet" ]; then
+            # (named outright but of another size: reported as such, then looked for as usual)
+            if [ -n "$path" ] && [ "$(file_size "$path")" != "$size" ]; then
+                other=$path path=
+            else
+                other=
+            fi
+        fi
         # (where romfs.cfg already has it, if it is still there)
         if [ -z "$path" ] && [ -f "${old[i]}" ] && [ "$(file_size "${old[i]}")" = "$size" ]; then
             path="${old[i]}"
@@ -60,12 +79,27 @@ find_game_data() {
             path="$windir/$name"
         fi
         if [ -z "$path" ]; then
-            echo "Looking for the game data ($name)..."
-            for d in "$PWD" "$PWD/game" /mnt/hgfs /media /mnt "$HOME"; do
+            if [ -n "$quiet" ]; then
+                declare -F game_search_started >/dev/null && game_search_started "$name"
+            else
+                echo "Looking for the game data ($name)..."
+            fi
+            for d in "${dirs[@]}"; do
                 [ -d "$d" ] || continue
                 path=$(find -L "$d" -maxdepth 9 -name "$name" -type f -size "${size}c" -print -quit 2>/dev/null)
                 [ -n "$path" ] && break
             done
+        fi
+        if [ -n "$quiet" ] && { [ -z "$path" ] || [ ! -f "$path" ]; }; then
+            # (a file of that name where the player would put it, of another size: another game version)
+            if [ -z "$other" ]; then
+                for d in "$PWD/game/$name" "$PWD/$name"; do
+                    [ -f "$d" ] && { other=$(readlink -f "$d"); break; }
+                done
+            fi
+            GAME_MISSING+="$var|$name|$size|$other"$'\n'
+            i=$((i + 1))
+            continue
         fi
         if [ -z "$path" ] || [ ! -f "$path" ]; then
             echo
@@ -82,10 +116,12 @@ find_game_data() {
         paths+=("$(readlink -f "$path")")
         i=$((i + 1))
     done <<< "$ROMFS_FILES"
+    [ -z "$GAME_MISSING" ] || return 1
+    GAME_PATHS=("${paths[@]}")
     text=$(romfs_cfg_text "${paths[@]}")
     if [ "$text" != "$(cat "$cfg" 2>/dev/null)" ]; then
         printf '%s\n' "$text" > "$cfg"
-        printf 'Game data: %s\n' "${paths[@]}"
+        [ -n "$quiet" ] || printf 'Game data: %s\n' "${paths[@]}"
     fi
     return 0
 }

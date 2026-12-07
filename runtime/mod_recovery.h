@@ -2,7 +2,7 @@
  *
  * With mods enabled, cache/mods/session.txt says how the session is going: "starting" when the game is
  * about to open data.arc (the mods' print, and which ones are new or changed since the last start that
- * worked), "running" once frames have been presented for 20 s (and cache/mods/last_good.txt is then the
+ * worked), "running" once frames have been presented for 20 s and the menus loaded (cache/mods/last_good.txt is then the
  * mods of now), "crashed" or "frozen" when it fails - written by the fault handlers, rt_fatal and the
  * freeze watchdog, with the last mod files the game read. A normal close deletes it. At the next start,
  * a session.txt left behind is a failed one: the start-up menu opens on the Mods page with what
@@ -17,7 +17,14 @@
 #include <stdint.h>
 
 #define REC_NEWS 16
-enum { REC_NONE, REC_UNCLEAN, REC_CRASH, REC_FATAL, REC_FROZEN };   /* how the last session ended */
+enum { REC_NONE, REC_UNCLEAN, REC_CRASH, REC_FATAL, REC_FROZEN,   /* how the last session ended */
+       REC_STUCK };   /* frames for REC_STUCK_S, the game never past its loading screen, then closed or killed */
+/* The game started (its menus loaded): REC_STARTED_S of frames and REC_STARTED_TEXTURES textures made. A
+ * loading screen alone makes frames too, with a handful of textures ("Scott Pilgrim (Complete)": 19 for
+ * minutes; a start that works: hundreds within 30 s) */
+#define REC_STARTED_S 20
+#define REC_STARTED_TEXTURES 100
+#define REC_STUCK_S 90
 
 typedef struct Recovery {
     int failed;                   /* REC_*: REC_NONE, the last session did not fail */
@@ -45,6 +52,10 @@ int mod_recovery_read(const char *dir, Recovery *r);
 int mod_recovery_begin(const char *dir, const RecoveryMod *mods, int n, const Recovery *prev);
 /* The session got going: "running", and last_good.txt its mods */
 void mod_recovery_running(const char *dir);
+/* The frames so far: presenting for s seconds, textures made. 1 the session is now running (it started),
+ * 2 it is now stuck (REC_STUCK_S of frames and not started: said in session.txt with the last files read,
+ * and a normal close keeps it so the next start recovers), 0 nothing new */
+int mod_recovery_progress(const char *dir, int s, uint64_t textures);
 /* The session failed (REC_CRASH, REC_FATAL, REC_FROZEN): written with the files read last (a fault
  * handler's: no allocation, only open/write/close) */
 void mod_recovery_failed(int kind);
@@ -72,7 +83,7 @@ extern char mod_gameplay_note[200];
 struct ModArcFile;
 int mod_recovery_session(const struct ModArcFile *files, int n);
 /* watchdog: frames presented for a while (running), or none for 30 s (frozen), or again after it */
-void mod_recovery_frames(int presenting_for_s);
+void mod_recovery_frames(int presenting_for_s, uint64_t textures);
 void mod_recovery_frozen(void);
 void mod_recovery_thawed(void);
 void mod_recovery_close(void);   /* the window closed normally (or the program starts itself again) */

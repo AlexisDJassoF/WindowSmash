@@ -15,7 +15,7 @@ CC = shutil.which('clang') or shutil.which('cc') or shutil.which('gcc')
 VOICE = 'sound/bank/fighter_voice'
 APPLIED, FIXABLE, WARNING = 0, 1, 2
 NONE, RENAME, REPLACE, ADD, HIDE = range(5)
-REGION, NO_SLOT, OWN_BANK, TRACKS, DAMAGED, ALL_COLORS, CHEER = range(1, 8)
+REGION, NO_SLOT, OWN_BANK, TRACKS, DAMAGED, ALL_COLORS, CHEER, DATABASE = range(1, 9)
 
 
 def section(magic, data):
@@ -181,6 +181,30 @@ class NormalizeTests(unittest.TestCase):
                           'fighter/lucina/param/vl.prc': b'p'})
         got = self.rules(self.report()['Ahri'])
         self.assertEqual([(rule, kind, fix) for _, rule, kind, fix, _ in got], [(ALL_COLORS, WARNING, NONE), (CHEER, APPLIED, HIDE)])
+
+    def test_databases_naming_what_cannot_load(self):
+        # "Scott Pilgrim (Complete)": its music in stream:, its series' icons new files, and the databases that
+        # name them - the game stayed on its loading screen. Those databases: hidden with Fix; its skin loads.
+        self.mod('Scott', {'ui/param/database/ui_bgm_db.prc': b'p', 'ui/param/database/ui_series_db.prc': b'p',
+                           'sound/config/bgm_property.bin': b'b', 'ui/param/database/ui_chara_db.prc': b'c',
+                           'stream;/sound/bgm/bgm_z81_f_ryu.nus3audio': b'm', 'fighter/ryu/model/body/c00/model.numdlb': b'm'})
+        got = sorted((p, rule, kind, fix) for p, rule, kind, fix, _ in self.rules(self.report()['Scott']))
+        self.assertEqual(got, [('sound/config/bgm_property.bin', DATABASE, FIXABLE, HIDE), ('ui/param/database/ui_bgm_db.prc', DATABASE, FIXABLE, HIDE),
+                               ('ui/param/database/ui_series_db.prc', DATABASE, FIXABLE, HIDE)])
+        self.assertIn('its music (stream:) does not load yet', self.report()['Scott'][0][5])
+        self.decide('Scott', 'fix')
+        files = self.load()[0]
+        self.assertNotIn('ui/param/database/ui_bgm_db.prc', files)
+        self.assertIn('fighter/ryu/model/body/c00/model.numdlb', files)
+        self.assertIn('ui/param/database/ui_chara_db.prc', files)   # (not one of those)
+        # a series icon that is not in the game does it too; one that is, not
+        self.mod('Series', {'ui/param/database/ui_series_db.prc': b'p', 'ui/replace/series/series_0/series_0_scott.bntx': b'i'})
+        self.assertEqual([f[1] for f in self.report()['Series']], [DATABASE])
+        self.put(self.game, 'ui/replace/series/series_0/series_0_scott.bntx', b'the game has it')
+        self.assertEqual(self.report()['Series'], [])
+        # music databases alone (nothing the mod cannot load): nothing said
+        self.mod('Music', {'ui/param/database/ui_bgm_db.prc': b'p'})
+        self.assertEqual(self.report()['Music'], [])
 
     def test_a_clean_skin_has_no_findings(self):
         self.mod('Skin', {'fighter/lucina/model/body/c03/model.numdlb': b'm', 'ui/replace/chara/chara_3/chara_3_lucina_03.bntx': b'p'})

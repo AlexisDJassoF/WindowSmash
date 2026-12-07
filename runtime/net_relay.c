@@ -917,12 +917,15 @@ static const char *mods_cache_file(char *out, size_t n) {   /* cache/mods/hashes
 static void mods_tick(void) {
     static int ready, share = 1, said, was;
     static long rate;
+    static uint64_t total;
     static u32 station_of;
     if (!ready) {
         ready = 1;
         NetSettings s;
         net_settings_load(&s);
-        share = s.share_mods, rate = s.room_mods_rate;
+        share = s.share_mods, rate = s.rate_limit ? s.room_mods_rate : -1;
+        total = s.size_limit ? (uint64_t)s.room_mods_size << 30 : MANI_NO_LIMIT;
+        fprintf(stderr, "[mods] rooms hosted here: mods size %s, speed %s\n", s.size_limit ? "limited" : "no limit", s.rate_limit ? "limited" : "no limit");
     }
     u32 ldn_host = 0;
     int role = ldn_role(&ldn_host), now = hosting ? 1 : lobby && role == 1 ? 2 : 0;
@@ -939,6 +942,7 @@ static void mods_tick(void) {
         snprintf(h.name, sizeof h.name, "%s", name);
         h.share = share;
         h.rate = rate;
+        h.total = total;
         mod_root(h.mods, sizeof h.mods);
         mods_cache_file(h.hash_cache, sizeof h.hash_cache);
         h.may_ask = h.lobby ? mods_may_ask : NULL;

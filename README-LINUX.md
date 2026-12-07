@@ -103,6 +103,117 @@ players see and keeps it in `online_name.txt`.
 - The word `off` in `online_direct.txt` keeps all of a room's traffic going through the lobby,
   as on Windows: no direct connections, so the other players don't learn your internet address.
 
+## As an AppImage
+
+`python3 tools/linux/build_appimage.py` makes `dist-linux/ssbu-linux/WindowSmash-x86_64.AppImage` (about 0.5 GB):
+the program, its libraries, the module images, fonts, the shader index and the shaders played so far,
+clean - no save, no mods, no settings. Running it again replaces it (`--install` also installs it on
+this PC). The game's data (the NCA and `romfs_patch.bin`) stays out: each PC needs its own.
+
+On another PC:
+
+    chmod +x WindowSmash-x86_64.AppImage
+    ./WindowSmash-x86_64.AppImage --install     # to ~/Applications/WindowSmash.AppImage and the applications menu
+    ~/Applications/WindowSmash.AppImage         # online; --offline, --lan, --host, --join, --unlock, --deps
+    ~/Applications/WindowSmash.AppImage --update /path/to/the/new/WindowSmash-x86_64.AppImage
+    ~/Applications/WindowSmash.AppImage --import /path/to/the/old/ssbu-linux   # its settings and the shaders it compiled
+
+A clean start from the AppImage uses the port's own Vulkan renderer (`renderer = vulkan` in its `display.ini`),
+the one the visual fixes are in. The AppImage is read-only; everything the game writes goes to its data folder,
+`~/.local/share/WindowSmash/` (`WINDOWSMASH_HOME` another; `--data` says where): put your mods in its
+`mods/`, your save in its `save/`, and the game data in its `game/` (or anywhere in your home folder).
+The settings (`netplay.ini`, `display.ini`, `controllers.ini`) and `build/play.log` are there too. The
+first time a new AppImage starts it lays that folder out - its files linked or copied, what an older
+AppImage left and this one no longer has removed, shaders of an older translator deleted - and never
+touches `save/`, `mods/`, the settings or the shaders you compiled. Its links go through one,
+`.appimage`, to the AppImage's mount, so the next starts with the same AppImage only make that link
+again (`.appimage-stamp` says which AppImage the folder was laid out for). A new AppImage needs FUSE (`fusermount`,
+there on most desktops).
+
+Before the game starts, the AppImage checks its data folder (`scripts/preflight.sh`). From the
+applications menu, where there is no terminal, it says so in a dialog (zenity, kdialog or a
+notification); everything is also written down in `build/preflight.log`:
+
+- **No game data:** the game doesn't start. The dialog names the file that is missing and offers to
+  open the folder it goes in (and the save's and the caches').
+- **No save:** a new one is made at the first start. *Open the save and cache folders* doesn't start
+  the game, so you can copy yours in first. A save copied a folder too deep (`save/save_data/`) is
+  moved into place if you say so (`save/` is copied to `save_backups/` first).
+- **No DLC** (`dump/modules/aoc.cfg` missing or empty): a warning; *Don't warn about DLC again*
+  turns it off.
+
+`WindowSmash.AppImage --check` runs the same checks, and the libraries', without starting the game:
+
+    WindowSmash check - data folder: /home/you/.local/share/WindowSmash
+      [ OK ] Game data: base-01006a800016e000.nca (14.5 GB), romfs_patch.bin (3.8 GB)
+      [ OK ] DLC: 99
+      [INFO] No save found: the game makes a new one at its first start. ...
+      [ OK ] Libraries and Vulkan driver
+      [INFO] Netplay id: none yet (...)
+
+It exits with 0 (all well), 2 (warnings) or 1 (the game cannot start).
+
+## Moving to another PC
+
+The AppImage is the program; your game, save, mods and caches are in the data folder,
+`~/.local/share/WindowSmash/` (`--data` says where). Copy what you need from one PC to the other
+with a USB drive or disk formatted **exFAT, NTFS or ext4**, not FAT32: FAT32 can't hold a file over
+4 GB, and the game's NCA is 14.5 GB.
+
+| | What | Size | Without it |
+|---|---|---|---|
+| **Needed** | `WindowSmash-x86_64.AppImage` | 0.5 GB | - |
+| **Needed** | `game/base-01006a800016e000.nca` and `game/romfs_patch.bin` - both, unchanged | 18 GB | The game doesn't start |
+| Recommended | `save/0123456789abcdeffedcba9876543210/` - the whole folder | ~20 MB | A new save, nothing unlocked |
+| Optional | `mods/` | varies | No mods |
+| Optional, with `mods/` | `cache/mods/` | ~70 MB | The mods' table and hashes made again at the first start: a while with many mods. It is kept by each mod file's size and time, so copy `mods/` and `cache/mods/` with `cp -a`, which keeps the times |
+| Optional | `dump/spirvcache/` | ~1 GB | Shaders translated again (the *Preparing shaders* screen, stutter in the first battles). The AppImage doesn't bring it; any GPU can use it |
+| Optional | `dump/shadercache/` | ~1.3 GB | The shaders compiled after the AppImage was made: compiled again |
+| Optional | `controllers.ini`, `netplay.ini`, `online_server.txt`, `online_name.txt` | KB | The defaults |
+| With care | `display.ini` | KB | The other PC's resolution and monitor: may not suit this one |
+| **Never** | `netplay_id.txt` | - | Each PC has its own: two PCs with the same id clash in LAN and online rooms |
+| Never | `build/`, `*.log`, `mods_join/`, `.appimage`, `.appimage-files`, `.appimage-stamp` and the links | - | Made again, or the other PC's |
+
+Don't copy the whole data folder: many of its files are links into the AppImage's mount, which the
+copy would break. Copy the folders above, with `cp -a`: it keeps the files' times, by which the
+caches tell a file they know from a changed one.
+
+On the PC you are leaving (`U` the drive's folder):
+
+    D=~/.local/share/WindowSmash
+    U=/media/$USER/USB/WindowSmash
+    mkdir -p "$U/dump"
+    mkdir -p "$U/cache"
+    cp WindowSmash-x86_64.AppImage "$U/"
+    cp -a "$D/game" "$D/save" "$U/"                                    # needed, recommended
+    cp -a "$D/mods" "$U/" && cp -a "$D/cache/mods" "$U/cache/"         # optional (together)
+    cp -a "$D/dump/shadercache" "$D/dump/spirvcache" "$U/dump/"        # optional
+    cp -a "$D"/{controllers.ini,netplay.ini,online_server.txt,online_name.txt} "$U/" 2>/dev/null
+
+On the new PC:
+
+    U=/media/$USER/USB/WindowSmash
+    chmod +x "$U/WindowSmash-x86_64.AppImage"
+    "$U/WindowSmash-x86_64.AppImage" --install         # ~/Applications and the applications menu; makes the data folder
+    D=~/.local/share/WindowSmash
+    cp -a "$U/game/." "$D/game/"
+    cp -a "$U/save/." "$D/save/"                       # -> save/0123456789abcdeffedcba9876543210/
+    cp -a "$U/mods/." "$D/mods/"                       # optional, and with it:
+    mkdir -p "$D/cache" && cp -a "$U/cache/mods" "$D/cache/"
+    ~/Applications/WindowSmash.AppImage --import "$U"  # the settings and the shaders (yours kept as *.before-import)
+    ~/Applications/WindowSmash.AppImage --check        # all [ OK ]? then play
+    ~/Applications/WindowSmash.AppImage --deps         # only if --check says libraries or Vulkan are missing
+
+Copy the game into `game/` before the first start, and take the drive out: the first start looks for
+the game data (in `game/` first, then your home folder, removable drives last) and keeps reading it
+from where it found it. If it found it on the drive, `--check` says so: copy the files into `game/`
+and delete `dump/modules/romfs.cfg`.
+
+The first start on a PC takes longer than the next ones: the data folder is laid out for the
+AppImage (once for each AppImage: the next starts only link it again), the game data is looked
+for, and without the copied `dump/spirvcache` the shaders are translated again (the *Preparing
+shaders* screen). Started from the applications menu, a notification says it is starting.
+
 ## In a VMware virtual machine
 
 - Turn on **Accelerate 3D graphics** (*VM > Settings > Display*).
@@ -292,9 +403,9 @@ up. The Mods page notices a mod added, renamed or removed while it is open.
 
 The start-up menu's **Mods** page shows every fighter as on the game's character select, each with
 its own portrait: in colour with a green frame and a count when it has enabled mods, dimmed when
-its mods are all disabled, grey without mods. A red sign marks two enabled skins in the same color
-(or a mod with colors 9 and up); a yellow one, a warning (it changes more than looks, music, a
-`config.json`, files another mod replaces too). The label above the grid says which.
+its mods are all disabled, grey without mods. A violet sign of two squares marks two enabled skins in
+the same color; a red one, a mod with colors 9 and up; a yellow one, a warning (it changes more than
+looks, music, a `config.json`, files another mod replaces too). The label above the grid says which.
 
 Move with the left stick (a cursor, as in the game), the D-pad, the arrow keys or the mouse; **A**
 (**Enter**, a click) opens a fighter. Mods that touch several fighters, or none (menus, stages),
@@ -305,13 +416,13 @@ a preview split corner to corner (the game's portrait and the mod's), what it ch
 
 | Key | Pad | What it does |
 | :--- | :--- | :--- |
-| Enter | A | Enable or disable the mod (its folder gets or loses a `.` in front) |
+| Enter | A | Enable or disable the mod (its folder gets or loses a `.` in front); on one of its colors' rows, turn that color on or off |
 | Del | X | Delete the mod's folder, after asking (Cancel is chosen first) |
-| M | RT / R2 / ZR | Move it to another of the fighter's colors: left/right, then A to place it. Up/down and X there leave one of its colors out ([Colors](#colors)) |
+| M | RT / R2 / ZR | Move it to another of the fighter's colors: left/right, then A to place it; on one of its colors' rows, that color alone ([Colors](#colors)) |
 | S | LT / L2 / ZL | Share it, or not, in the rooms you host ([Mods in a room](NETPLAY.md#mods-in-a-room)) |
 | F | Y | Open the `mods/` folder |
 | N | View / Create / − | Its check again: fix it or leave it as it is ([Checking a mod](#checking-a-mod)) |
-| Left / Right | D-pad | The preview's other colors, when the mod has several |
+| Right / Left | D-pad | Show or hide the colors of a mod of several colors, one row each |
 | Esc, right click | B | Back to the grid |
 
 Everything applies at the next **Play**.
@@ -320,18 +431,43 @@ Everything applies at the next **Play**.
 
 A skin goes in the color its files name (`c00` is color 1 ... `c07` color 8). Moving it (**M** on the
 page) moves its model, portraits, voice, effects and victory camera together, and saves where it goes
-in `mods/windowsmash.toml`; a folder name ending in `-c05` does the same. Another skin already in that
-color swaps places with it. Two enabled skins in the same color: the first in alphabetical order wins,
-and the page marks both. Some fighters' colors are different characters (Steve and Alex, the
-Koopalings, Hero...): a skin moved between them may keep the other one's voice.
+in `mods/windowsmash.toml`; a folder name ending in `-c05` does the same. Some fighters' colors are
+different characters (Steve and Alex, the Koopalings, Hero...): a skin moved between them may keep the
+other one's voice.
 
-To use only some colors of a mod that replaces several (a mod of all eight, when you want one), press
-**M**, then **Up**/**Down** to choose one of its colors and **X** (**Del**) to leave it out or take it
-back. A color left out has a red frame and loads nothing: no model, portraits, voice or effects. While
-any color is left out, the mod's files for all of the fighter's colors (its parameters, say) don't
-load either, since they would change the colors you left out. The colors that stay can be moved as
-usual. This is saved in `mods/windowsmash.toml` as `<fighter>.c0X = "off"`; the mod's folder isn't
-touched.
+Placing a skin in a color another enabled skin of the fighter already uses asks what to do with that
+one: **Leave out its color** (chosen first; **Disable** it instead when that is its only color),
+**Swap** (it goes to the color yours leaves, when that color is free), **Place anyway**, or **Cancel**.
+A color moved onto several skins asks about each in turn. Two enabled skins in the same color: the
+first in alphabetical order is the one the game shows, and the page marks both with the violet sign
+(on their cards, on the fighter's tile, on the color) and says in the detail which one shows.
+
+A mod of several colors (a pack) shows how many on its card, with an arrow: **Right** opens it, one row
+per color under the card, in the order they load ("Color 6"; "Color 3 - in slot 8" when its color 3 was moved to the eighth), **Left**
+closes it. A click on the selected card does the same. Only one pack is open at a time. On a color's
+row the preview shows that color, and:
+
+- **A** (**Enter**, a click on its tag) turns that color off or on. A color off loads nothing: no
+  model, portraits, voice or effects. While any color is off, the mod's files for all of the fighter's
+  colors (its parameters, say) don't load either, since they would change the colors you turned off;
+  the first time, the note says so. The last color on can't be turned off: disable the mod instead.
+  This is saved in `mods/windowsmash.toml` as `<fighter>.c0X = "off"`; the mod's folder isn't touched.
+- **M** moves that color alone: **Left**/**Right** and **A** to place it, **B** to cancel; either way you
+  are back on its row. The other colors stay where they are; onto another color of the same mod, the
+  two swap. A color off has to be turned on first. A click on one of the page's colors moves the
+  selected row's color there.
+
+**M** on the pack's card moves all its colors together, as with any mod.
+
+Only the colors a mod brings a skin for count as its colors: a body (`model/body/c0X`) or portraits the
+game has per color. What else it keeps in another color - Incineroar's belt and ropes in `c00`, Ganondorf's
+beast (`boss/ganonboss`), effects - goes with its skins: each of them loads it at its own color, moved and
+turned off with it, and the color it came from keeps the game's. A portrait the game only has in `_00`
+(`chara_7`) loads there as before. And each skin loads whole: many packs bring the full model and voice in
+`c00` and only what changes in the other colors, counting on the game sharing the rest; each of those
+colors gets those `c00` files as its own (only those the game really has the same in both), so turning
+`c00` off or moving it leaves the others as they were. What each color gets is worked out once per mod
+and kept in `cache/mods/colors/<hash>/plan.txt`, one line per file; the mod's folder isn't written.
 
 ### Checking a mod
 
@@ -389,9 +525,9 @@ page and the details of <kbd>F2</kbd> say when one is enabled. How rooms share m
 
 ### When a mod breaks the game
 
-If the game crashes, freezes or doesn't finish starting with mods enabled, the next start opens the
-menu on the Mods page (even with `menu = 0`), says what happened and which mod it was loading at the
-time, and offers:
+If the game crashes, freezes, stays on its loading screen or doesn't finish starting with mods
+enabled, the next start opens the menu on the Mods page (even with `menu = 0`), says what happened and
+which mod it was loading at the time, and offers:
 
 | Choice | What it does |
 | :--- | :--- |
@@ -399,6 +535,11 @@ time, and offers:
 | **Back to the mods that last worked** | Disables the mods enabled since the last start that worked. |
 | **Start without mods this time** | This start only; nothing is changed. |
 | **Ignore** (Esc / B) | Starts as before. |
+
+The game counts as started once its menus have loaded (frames for 20 seconds and its menus' textures
+made), not merely when frames come: a loading screen makes frames too. After 90 seconds on the loading
+screen the log says so (`[mods] … still loading`) and names the mod it read last; close the game
+then, even normally, and the next start offers to disable that mod.
 
 Nothing is ever deleted. If it fails twice in a row with the same mods and nobody chose anything,
 the game starts without them (they stay enabled) and says so. To start without mods on purpose,

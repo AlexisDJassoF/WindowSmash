@@ -99,6 +99,38 @@ class RecoveryTests(unittest.TestCase):
         got = self.last()
         self.assertEqual((got['suspect'], got['suspect_new'], got['new']), ('', '1', 'A,C,D'))
 
+    def test_started_means_the_menus_loaded(self):
+        # frames alone are not enough: a loading screen makes frames too ("Scott Pilgrim (Complete)": 19
+        # textures for minutes); a start that works has hundreds
+        out = self.session('begin', 'A:1', 'frames', '20', '19', 'frames', '60', '19')
+        self.assertEqual(out['progress'], '0')
+        self.assertEqual(self.last()['failed'], '1')   # (not "running": killed then is "did not start")
+        out = self.session('begin', 'A:1', 'frames', '20', '450', 'end')
+        self.assertEqual(out['progress'], '1')
+        self.assertEqual(self.session('good')['good'], 'A')
+        self.assertEqual(self.last()['failed'], '0')
+
+    def test_stuck_on_the_loading_screen_then_closed(self):
+        scott = 'sound/bank/narration/vc_narration_characall.nus3bank'
+        out = self.session('begin', 'Clark:1,Scott:2', 'file', 'Scott', scott, 'frames', '90', '19', 'end')
+        self.assertEqual(out['progress'], '2')
+        self.assertEqual((self.cache / 'session.txt').read_text().splitlines()[0], 'state = stuck')   # (a normal close kept it)
+        got = self.last()
+        self.assertEqual((got['failed'], got['running'], got['suspect'], got['path']), ('5', '0', 'Scott', scott))
+        self.assertNotIn('Scott', self.session('good').get('good', ''))   # (never "these mods work")
+
+    def test_stuck_then_killed(self):
+        self.session('begin', 'Scott:2', 'file', 'Scott', 'ui/param/database/ui_bgm_db.prc', 'frames', '95', '12')
+        self.assertEqual(self.last()['failed'], '5')
+
+    def test_the_question_says_it_stayed_loading(self):
+        self.mod('Scott', 'sound/bank/narration/vc_narration_characall.nus3bank')
+        self.session('begin', 'Scott:1', 'file', 'Scott', 'sound/bank/narration/vc_narration_characall.nus3bank', 'frames', '90', '19', 'end')
+        out = self.menu()
+        self.assertIn('The game stayed loading', out['question'])
+        self.assertIn('Last time the game stayed on its loading screen with mods. It was loading Scott', out['question'])
+        self.assertIn('Disable Scott', out['question'])
+
     def test_frozen(self):
         self.session('begin', 'A:1', 'running', 'frozen')
         self.assertEqual(self.last()['failed'], '4')

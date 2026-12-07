@@ -235,6 +235,7 @@ static BOOL CALLBACK mods_init(PINIT_ONCE o, PVOID p, PVOID *ctx) {
         for (int i = 0; i < np; i++)
             fprintf(stderr, "[mods] %s: the normalizer has something to say (Mods page); loaded as it is\n", l->mods[pending[i]].key);
         mod_normalize_tidy(l);
+        mod_colors_tidy(l);   /* (the plans of mods no longer there: mod-self-contained-colors) */
     }
     mod_room_tidy();   /* (mods/.netplay: old hosts forgotten, unfinished downloads gone) */
     uint64_t room_host;
@@ -305,6 +306,31 @@ void mod_arc_game_done(void) {
     ReleaseSRWLockExclusive(&game_arc_lock);
 }
 
+/* A skeleton (an SSBH SKEL, model.nusktb) hashed by its bones - each one's name, index, parent and flags -
+ * not its bytes: colors of the same body can differ in a few rest-pose floats (Ganondorf's, Pyra's,
+ * Chrom's c00) while the animations, which go by the bones' names, fit them all. 0: not a skeleton read. */
+static uint64_t skel_bones_hash(const unsigned char *d, uint64_t size) {
+    uint64_t at = 0;
+    while (at + 24 <= size && at < 64 && memcmp(d + at, "LEKS", 4)) at += 4;
+    if (at + 24 > size || at >= 64) return 0;
+    uint64_t field = at + 8, off, n;
+    memcpy(&off, d + field, 8), memcpy(&n, d + field + 8, 8);
+    uint64_t base = field + off;
+    if (!n || n > 4096 || off > size || base > size || n * 16 > size - base) return 0;
+    uint64_t h = 1469598103934665603ull;   /* (FNV-1a) */
+    for (uint64_t i = 0; i < n; i++) {
+        const unsigned char *e = d + base + 16 * i;
+        uint64_t so;
+        memcpy(&so, e, 8);
+        uint64_t s = base + 16 * i + so;
+        if (so > size || s >= size) return 0;
+        for (; s < size && d[s]; s++) h = (h ^ d[s]) * 1099511628211ull;
+        if (s >= size) return 0;
+        for (int k = 8; k < 16; k++) h = (h ^ e[k]) * 1099511628211ull;   /* (index, parent, flags) */
+    }
+    return h ? h : 1;
+}
+
 uint64_t mod_arc_game_body(const char *fighter, int color) {
     static struct { char f[32]; uint64_t h[8]; } known[24];   /* (the fighters asked, their eight colors) */
     static int nknown;
@@ -322,8 +348,10 @@ uint64_t mod_arc_game_body(const char *fighter, int color) {
             snprintf(path, sizeof path, "fighter/%s/model/body/c%02d/model.nusktb", fighter, c);
             unsigned char *d = mod_arc_game_file(path, &size);
             if (d) {
-                h = 1469598103934665603ull;   /* (FNV-1a) */
-                for (uint64_t i = 0; i < size; i++) h = (h ^ d[i]) * 1099511628211ull;
+                if (!(h = skel_bones_hash(d, size))) {   /* (not read as a skeleton: its bytes) */
+                    h = 1469598103934665603ull;
+                    for (uint64_t i = 0; i < size; i++) h = (h ^ d[i]) * 1099511628211ull;
+                }
                 free(d);
             }
             known[k].h[c] = h;

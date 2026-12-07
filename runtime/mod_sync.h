@@ -60,7 +60,8 @@ typedef struct ModHost {
     uint64_t host_id;
     char name[MANI_NAME + 1];
     int share;                 /* share_mods */
-    long rate;                 /* bytes a second, at most */
+    long rate;                 /* bytes a second, at most (0: 4 MB; below 0: no limit) */
+    uint64_t total;            /* ManiOptions.total: the mods announced, in all */
     char mods[512];            /* the mods folder */
     char hash_cache[512];      /* the file the hashes are kept in */
     int (*may_ask)(uint32_t src);   /* who may ask (the lobby: the players of this host's network); NULL anyone */

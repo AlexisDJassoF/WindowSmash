@@ -66,8 +66,9 @@ class NetMenuTests(unittest.TestCase):
         self.assertEqual(self.run_menu('drrr')['mode'], 'As launched')
 
     def test_host_rows(self):
-        rows = [self.run_menu('dr' + 'd' * i)['row'] for i in range(1, 5)]
-        self.assertEqual(rows, ['Your name', 'Room name', 'UDP port', 'Play'])   # (information rows skipped)
+        rows = [self.run_menu('dr' + 'd' * i)['row'] for i in range(1, 9)]
+        self.assertEqual(rows, ['Your name', 'Room name', 'UDP port', 'Mods size limit', 'Max size (GB)', 'Mods speed limit',
+                                'Max speed (MB/s)', 'Play'])   # (information rows skipped)
 
     def test_join_rows_and_no_play_without_address(self):
         rows = [self.run_menu('drr' + 'd' * i)['row'] for i in range(1, 6)]
@@ -278,3 +279,55 @@ class NetMenuTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+    # The room's mods' limits on the host's page (a switch each, its number only while it is on)
+    SIZE_ON, SIZE, RATE_ON, RATE = 'dr' + 'd' * 4, 'dr' + 'd' * 5, 'dr' + 'd' * 6, 'dr' + 'd' * 7
+
+    def test_limits_shown_to_the_host_only(self):
+        out = self.run_menu('dr')
+        self.assertEqual((out['size_on'], out['size'], out['rate_on'], out['rate']), ('Limited', '4', 'Limited', '4'))
+        for script in ('', 'drr'):   # (as launched, join)
+            out = self.run_menu(script)
+            self.assertEqual((out['size_on'], out['rate_on']), ('(hidden)', '(hidden)'))
+
+    def test_switching_the_size_limit_off_greys_its_field(self):
+        out = self.run_menu(self.SIZE_ON + 'r')
+        self.assertEqual((out['size_on'], out['size_limit'], out['size_sel']), ('No limit', '0', '0'))
+        self.assertTrue(out['size'].startswith('\x01No limit'), out['size'])
+        out = self.run_menu(self.SIZE_ON + 'rd')   # (down skips the greyed field)
+        self.assertEqual(out['row'], 'Mods speed limit')
+        out = self.run_menu(self.SIZE_ON + 'a')    # (A turns a switch too, and stays on it)
+        self.assertEqual((out['size_limit'], out['row']), ('0', 'Mods size limit'))
+        self.assertEqual(self.run_menu(self.SIZE_ON + 'aa')['size_limit'], '1')
+
+    def test_no_typing_while_there_is_no_limit(self):
+        out = self.run_menu(self.RATE_ON + 'r' + 'd' + self.type('9'))
+        self.assertEqual((out['rate_limit'], out['rate_sel'], out['row'], out['text'], out['room_mods_rate']), ('0', '0', 'Play', '0', str(4 << 20)))
+
+    def test_typing_and_stepping_the_numbers(self):
+        out = self.run_menu(self.SIZE + 'e' + self.type('16'))
+        self.assertEqual((out['size'], out['room_mods_size'], out['text']), ('16_', '16', '1'))
+        out = self.run_menu(self.SIZE + 'rr')
+        self.assertEqual(out['room_mods_size'], '6')
+        out = self.run_menu(self.SIZE + 'e' + self.type('x0'))   # (only digits; 0 is not a size: the last one stays)
+        self.assertEqual((out['size'], out['room_mods_size']), ('0_', '4'))
+        out = self.run_menu(self.RATE + 'e' + self.type('1.5'))
+        self.assertEqual((out['rate'], out['room_mods_rate']), ('1.5_', str(int(1.5 * (1 << 20)))))
+        out = self.run_menu(self.RATE + 'e' + self.type('1.5') + 'l')
+        self.assertEqual((out['rate'], out['room_mods_rate']), ('1_', str(1 << 20)))
+        self.assertEqual(self.run_menu(self.RATE + 'r')['room_mods_rate'], str(5 << 20))
+
+    def test_limits_saved_and_read(self):
+        out = self.run_menu(self.SIZE_ON + 'r' + 'dd' + 'r' + 'W')
+        self.assertEqual((out['size_limit'], out['rate_limit']), ('0', '0'))
+        text = self.ini.read_text()
+        for line in ('room_mods_limit = off', 'room_mods_size = 4G', 'room_mods_rate_limit = off', 'room_mods_rate = 4M'):
+            self.assertIn(line, text)
+        self.ini.write_text('mode = host\nroom_mods_limit = on\nroom_mods_size = 12G\nroom_mods_rate_limit = off\nroom_mods_rate = 2M\n')
+        out = self.run_menu('')
+        self.assertEqual((out['size_limit'], out['room_mods_size'], out['rate_limit'], out['room_mods_rate']), ('1', '12', '0', str(2 << 20)))
+        self.ini.write_text('room_mods_limit = maybe\nroom_mods_size = lots\n')
+        out, log = self.run_logged('')
+        self.assertEqual((out['size_limit'], out['room_mods_size']), ('1', '4'))
+        self.assertIn('room_mods_limit = maybe', log)
+        self.assertIn('room_mods_size = lots', log)

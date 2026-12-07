@@ -561,6 +561,18 @@ static void rbox_edge(float x, float y, float w, float h, float r, float t, unsi
     rbox(x + t, y + t, w - 2 * t, h - 2 * t, r - t > 0 ? r - t : 0, fill, fill);
 }
 
+/* A skin over another (mod-slot-overlap-and-split): two squares, the one behind an outline, the one in
+ * front filled - its own color (OVERLAP_C), not the warning's amber nor the problem's red */
+#define OVERLAP_C RGBA(150, 140, 255, 255)
+static void icon_overlap(float cx, float cy, float s, unsigned c) {
+    float b = s * 0.62f, o = s * 0.19f, x0 = cx - o - b / 2, y0 = cy - o - b / 2, t = s > 16 ? 2 : 1.6f;
+    line(x0, y0, x0 + b, y0, t, c);
+    line(x0, y0, x0, y0 + b, t, c);
+    line(x0 + b, y0, x0 + b, y0 + o * 2, t, c);   /* (behind the front one: only what shows) */
+    line(x0, y0 + b, x0 + o * 2, y0 + b, t, c);
+    rbox(cx + o - b / 2, cy + o - b / 2, b, b, s * 0.12f, c, c);
+}
+
 /* ---- the Network page's list of rooms ---- */
 static void ring(float cx, float cy, float rx, float ry, float t, unsigned c) {   /* an ellipse's outline, t px thick */
     for (int i = 0; i < 32; i++) {
@@ -1019,20 +1031,29 @@ static int wrap(const char *s, float max, float size, const char *start[], int l
     return n;
 }
 
-/* A mod's card ('\17'): its initial, name and the line under it, Enabled or Disabled */
+/* An accordion's sign at (cx, cy), s px: a triangle right (closed) or down (open) */
+static void icon_fold(float cx, float cy, float s, int open, unsigned c) {
+    float h = s * 0.5f;
+    if (open) tri(cx - h, cy - h * 0.6f, c, cx + h, cy - h * 0.6f, c, cx, cy + h * 0.7f, c);
+    else tri(cx - h * 0.6f, cy - h, c, cx + h * 0.7f, cy, c, cx - h * 0.6f, cy + h, c);
+}
+
+/* A mod's card ('\17'): its initial, name and the line under it, Enabled or Disabled; a pack's, its
+ * accordion's sign and how many colors */
 static void mod_card(float x, float y, float w, float h, int sel, const char *v) {
     char buf[1400], cut[200];   /* (its icon's path in it) */
     snprintf(buf, sizeof buf, "%s", v);
-    char on = buf[0], warn = buf[1], moving = buf[2];
+    char on = buf[0], warn = buf[1], over = buf[2], moving = buf[3], fold = buf[4];
     char *f[3] = {0};
     char *p = strchr(buf, '\t');
-    char *initial = buf + 3, *icon = NULL;
-    for (int i = 0; i < 3 && p; i++) {   /* the name, the line under it, the tag (then its icon's key) */
+    char *initial = buf + 5, *icon = NULL, *count = NULL;
+    for (int i = 0; i < 3 && p; i++) {   /* the name, the line under it, the tag (then its icon's key, its colors) */
         *p++ = 0;
         f[i] = p;
         p = strchr(p, '\t');
     }
-    if (p) { *p++ = 0; icon = p; }
+    if (p) { *p++ = 0; icon = p; p = strchr(p, '\t'); }
+    if (p) { *p++ = 0; count = p; }
     if (!f[2]) return;
     const char *name = f[0], *sub = f[1], *tag = f[2];
     int enabled = on == 'E';
@@ -1058,7 +1079,15 @@ static void mod_card(float x, float y, float w, float h, int sel, const char *v)
     unsigned tc = enabled ? RGBA(200, 250, 190, 255) : RGBA(170, 174, 182, 255);
     text_ex(tx + (tw - text_w(tag, 0.8f, 0)) / 2, mid - CELL_H * 0.4f, 0.8f, 0, tc, tc, 0, tag);
     float right = tx - 12;
+    if ((fold == '+' || fold == '-') && count) {   /* (a pack: its accordion, closed or open, and its colors) */
+        float cw = text_w(count, 0.8f, 0);
+        unsigned fc = fold == '-' ? RGBA(230, 232, 238, 255) : M_DIM;
+        text_ex(right - cw, mid - CELL_H * 0.4f, 0.8f, 0, fc, fc, 0, count);
+        icon_fold(right - cw - 12, mid, 12, fold == '-', fc);
+        right -= cw + 30;
+    }
     if (warn == '!') { icon_warning(right - 10, mid, 18, RGBA(255, 196, 70, 255)); right -= 28; }
+    if (over == 'o') { icon_overlap(right - 10, mid, 18, OVERLAP_C); right -= 28; }
     /* the name, and the line under it */
     float nx = bx + bs + 16, room = right - nx;
     unsigned nc = enabled ? (sel ? RGBA(255, 255, 255, 255) : RGBA(236, 238, 242, 255)) : RGBA(170, 174, 182, 255);
@@ -1069,6 +1098,52 @@ static void mod_card(float x, float y, float w, float h, int sel, const char *v)
         nx += text_w("< moving >", 0.8f, 0) + 12;
     }
     text_ex(nx, mid + 3, 0.8f, 0, M_DIM, M_DIM, 0, fit(sub, (right - nx) / 0.8f, cut, sizeof cut));
+}
+
+/* A row of a pack's accordion ('\25', mod_menu.c's color_row): under its card, indented - its icon in
+ * that color, "Color N", the line beside it, the overlap's sign, On or Off */
+static void mod_color_row(float x, float y, float w, float h, int sel, const char *v) {
+    char buf[1400], cut[200];
+    snprintf(buf, sizeof buf, "%s", v);
+    char on = buf[0], over = buf[1], moving = buf[2];
+    char *f[4] = {0};
+    char *p = strchr(buf, '\t');
+    for (int i = 0; i < 4 && p; i++) {   /* "Color N", the line beside it, the tag, its icon's key */
+        *p++ = 0;
+        f[i] = p;
+        p = strchr(p, '\t');
+    }
+    if (!f[2]) return;
+    int lit = on == 'E';
+    float in = 40;
+    x += in, w -= in;
+    float mid = y + h / 2;
+    line(x - in / 2, y - 4, x - in / 2, mid, 2, M_ROW_EDGE);   /* (the branch from its card) */
+    line(x - in / 2, mid, x - 4, mid, 2, M_ROW_EDGE);
+    if (sel) rbox_edge(x - 1, y - 1, w + 2, h + 2, 6, 3, moving == '>' ? RGBA(110, 190, 255, 255) : M_GREEN, M_GREEN_DARK);
+    else rbox_edge(x, y, w, h, 5, 1, M_ROW_EDGE, M_ROW);
+    float bs = h - 12, bx = x + 10, by = mid - bs / 2;
+    rbox_edge(bx, by, bs, bs, 5, 1, lit ? RGBA(84, 160, 70, 255) : RGBA(70, 74, 82, 255), lit ? RGBA(36, 70, 34, 255) : RGBA(38, 40, 46, 255));
+    unsigned pw, ph;
+    int tex = f[3] ? picture(f[3], &pw, &ph) : 0;
+    if (tex) image_fit(bx + 2, by + 2, bs - 4, bs - 4, tex, pw, ph, OVERLAY_IMAGE, lit ? RGBA(255, 255, 255, 255) : RGBA(120, 120, 126, 255));
+    const char *tag = f[2];
+    float tw = text_w("Off", 0.8f, 0) + 24, th = CELL_H * 0.8f + 8, tx = x + w - 14 - tw;
+    if (lit) rbox_edge(tx, mid - th / 2, tw, th, th / 2, 1, RGBA(84, 180, 70, 255), RGBA(30, 72, 28, 255));
+    else rbox_edge(tx, mid - th / 2, tw, th, th / 2, 1, RGBA(84, 88, 98, 255), RGBA(34, 36, 41, 255));
+    unsigned tc = lit ? RGBA(200, 250, 190, 255) : RGBA(170, 174, 182, 255);
+    text_ex(tx + (tw - text_w(tag, 0.8f, 0)) / 2, mid - CELL_H * 0.4f, 0.8f, 0, tc, tc, 0, tag);
+    float right = tx - 12;
+    if (over == 'o') { icon_overlap(right - 10, mid, 16, OVERLAP_C); right -= 26; }
+    float nx = bx + bs + 14;
+    unsigned nc = lit ? (sel ? RGBA(255, 255, 255, 255) : RGBA(236, 238, 242, 255)) : RGBA(170, 174, 182, 255);
+    text_ex(nx, mid - CELL_H / 2.0f, 1, 0, nc, nc, 0, fit(f[0], right - nx, cut, sizeof cut));
+    nx += text_w(f[0], 1, 0) + 14;
+    if (moving == '>') {
+        text_ex(nx, mid - CELL_H * 0.4f, 0.8f, 0, RGBA(110, 190, 255, 255), RGBA(110, 190, 255, 255), 0, "< moving >");
+        nx += text_w("< moving >", 0.8f, 0) + 12;
+    }
+    if (*f[1] && nx < right) text_ex(nx, mid - CELL_H * 0.4f, 0.8f, 0, M_DIM, M_DIM, 0, fit(f[1], (right - nx) / 0.8f, cut, sizeof cut));
 }
 
 /* The preview (mod_menu.c's preview_field: "<game's key>|<mod's key>|<note>|<caption>") in a w x h box
@@ -1187,14 +1262,15 @@ static void mod_detail(float x, float y, float w, float h, const char *fields) {
     for (char *note = f[6], *next; note && *note && cy + CELL_H * 0.8f < bottom; note = next) {
         next = strchr(note, '|');
         if (next) *next++ = 0;
-        int warn = note[0] == '!';
-        const char *t = note + (note[0] == '!' || note[0] == '-');
+        int warn = note[0] == '!', over = note[0] == 'o';   /* ('!' a warning, 'o' a skin over another, '-' a note) */
+        const char *t = note + (warn || over || note[0] == '-');
         const char *ls[3];
         int ll[3];
         int nl = wrap(t, iw - 26, 0.8f, ls, ll, 3);
         if (warn) icon_warning(ix + 9, cy + CELL_H * 0.4f, 16, RGBA(255, 196, 70, 255));
+        else if (over) icon_overlap(ix + 9, cy + CELL_H * 0.4f, 16, OVERLAP_C);
         else icon_info(ix + 9, cy + CELL_H * 0.4f, 16, RGBA(120, 160, 255, 255));
-        unsigned c = warn ? RGBA(255, 226, 170, 255) : RGBA(206, 216, 255, 255);
+        unsigned c = warn ? RGBA(255, 226, 170, 255) : over ? RGBA(214, 210, 255, 255) : RGBA(206, 216, 255, 255);
         for (int i = 0; i < nl && cy + CELL_H * 0.8f < bottom; i++) {
             char one[200];
             snprintf(one, sizeof one, "%.*s", ll[i], ls[i]);
@@ -1271,9 +1347,11 @@ static void mod_grid(float x, float y, float w, float h, const char *v) {
     if (f[7][0]) {
         int bad = f[7][0] == 'x';
         float ix = end + 26, mid = ly + CELL_H * 0.6f;
+        int over = f[7][0] == 'o';
         if (bad) icon_stop(ix, mid, 18, M_RED);
+        else if (over) icon_overlap(ix, mid, 18, OVERLAP_C);
         else icon_warning(ix, mid, 18, RGBA(255, 196, 70, 255));
-        unsigned c = bad ? RGBA(255, 190, 180, 255) : RGBA(255, 226, 170, 255);
+        unsigned c = bad ? RGBA(255, 190, 180, 255) : over ? RGBA(214, 210, 255, 255) : RGBA(255, 226, 170, 255);
         text_ex(ix + 16, ly + 5, 0.9f, 0, c, c, 0, fit(f[7] + 1, (x + w - ix - 22) / 0.9f, cut, sizeof cut));
     }
     float gy = y + CELL_H * 1.25f + 20, gh = h - (gy - y), gap = 6, tw, th;
@@ -1332,6 +1410,7 @@ static void mod_grid(float x, float y, float w, float h, const char *v) {
             text_ex(tx + tw - bw + 2, ty + 6, 0.7f, 0, RGBA(10, 30, 10, 255), RGBA(10, 30, 10, 255), 0, cnt);
         }
         if (mark == 'x') icon_stop(tx + 13, ty + 13, 16, M_RED);
+        else if (mark == 'o') icon_overlap(tx + 13, ty + 13, 16, OVERLAP_C);
         else if (mark == '!') icon_warning(tx + 13, ty + 13, 16, RGBA(255, 196, 70, 255));
     }
     if (shown && !on_button) {   /* the cursor: a token over the grid */
@@ -1344,16 +1423,45 @@ static void mod_grid(float x, float y, float w, float h, const char *v) {
     }
 }
 
-/* The page's colors ('\24', mod_menu.c's colors_row): "Name|8 letters|moving|internal" - a box per
- * color with its number: M the selected mod's (green; blue while moving), o another's (occupied), s
- * two or more others' and W the selected one's with another's (shared, orange), . free */
+/* One box of the page's colors at bx, by (bw x bh): its kind k (below), color c's number and icon */
+static void color_box(float bx, float by, float bw, float bh, char k, int c, int moving, const char *icon, const char *base) {
+    char num[4];
+    unsigned edge = RGBA(70, 74, 82, 255), fill = RGBA(26, 27, 31, 255), tc = M_DIM;
+    if (k == 'M') { edge = moving ? RGBA(110, 190, 255, 255) : M_GREEN; fill = moving ? RGBA(24, 50, 80, 255) : RGBA(36, 80, 32, 255); tc = RGBA(255, 255, 255, 255); }
+    else if (k == 'o') { edge = RGBA(120, 124, 134, 255); fill = RGBA(52, 55, 62, 255); tc = M_TEXT; }
+    else if (k == 's' || k == 'W') { edge = OVERLAP_C; fill = k == 'W' ? RGBA(46, 40, 86, 255) : RGBA(36, 32, 64, 255); tc = RGBA(214, 210, 255, 255); }   /* (a skin over another) */
+    else if (k == 'x') { edge = RGBA(200, 92, 80, 255); fill = RGBA(40, 26, 26, 255); tc = RGBA(255, 190, 180, 255); }   /* (the mod's, left out) */
+    rbox_edge(bx, by, bw, bh, 6, k == '.' ? 1 : 2, edge, fill);
+    snprintf(num, sizeof num, "%d", c + 1);
+    /* the color's stock icon: a mod's there, else the game's (chara_2) */
+    char key[600];
+    unsigned pw, ph;
+    if (icon && *icon) snprintf(key, sizeof key, "%s", icon);
+    else snprintf(key, sizeof key, "arc:ui/replace/chara/chara_2/chara_2_%s_%02d.bntx", base ? base : "", c);
+    int tex = base && *base ? picture(key, &pw, &ph) : 0;
+    if (tex) {
+        float is = fminf(bw, bh) - 8;
+        image_fit(bx + (bw - is) / 2, by + (bh - is) / 2, is, is, tex, pw, ph, OVERLAY_IMAGE, k == '.' || k == 'x' ? RGBA(170, 170, 176, 255) : RGBA(255, 255, 255, 255));
+        text_ex(bx + 5, by + bh - CELL_H * 0.6f - 3, 0.6f, 0, tc, tc, 0, num);
+    } else text_ex(bx + (bw - text_w(num, 1, 0)) / 2, by + (bh - CELL_H) / 2, 1, 0, tc, tc, 0, num);
+    if (k == 'o') disc(bx + bw - 9, by + 9, 3.5f, RGBA(170, 174, 182, 255));
+    if (k == 'x') text_ex(bx + bw - 14, by + 2, 0.7f, 0, RGBA(255, 120, 100, 255), RGBA(255, 120, 100, 255), 0, "x");
+    if (k == 's' || k == 'W') icon_overlap(bx + bw - 11, by + 11, 13, OVERLAP_C);
+}
+
+/* The page's colors ('\24', mod_menu.c's colors_row): "Name|8 letters|moving|internal|8 icons[|~transitions]" -
+ * a box per color with its number: M the selected mod's (green; blue while moving), o another's (occupied),
+ * s two or more others' and W the selected one's with another's (a skin over another: the overlap's icon),
+ * . free. The transitions (mod-slot-overlap-and-split D9): the selected mod's boxes drawn where they are on
+ * their way (their places shown as without them), lifted (bigger, a shadow), dimmed or flashing; and an
+ * outline where it loads now while it is moved (the ghost) */
 static void mod_colors(float x, float y, float w, float h, const char *v) {
     char buf[2048];   /* (eight icons' paths in it) */
     snprintf(buf, sizeof buf, "%s", v);
     char *row = strchr(buf, '|');
     if (!row) return;
     *row++ = 0;
-    char *mv = strchr(row, '|'), *base = NULL, *icons[8] = {0};
+    char *mv = strchr(row, '|'), *base = NULL, *icons[8] = {0}, *anim = NULL;
     int moving = 0, cursor = -1;
     if (mv) {   /* "<moving>[:<the color chosen>]" */
         *mv++ = 0;
@@ -1362,13 +1470,30 @@ static void mod_colors(float x, float y, float w, float h, const char *v) {
         base = strchr(mv, '|');
         if (colon && (!base || colon < base)) cursor = atoi(colon + 1);
     }
-    if (base) {   /* "|<base>|<icon 0>|...|<icon 7>" */
+    if (base) {   /* "|<base>|<icon 0>|...|<icon 7>[|~...]" */
         *base++ = 0;
         char *p = strchr(base, '|');
         for (int c = 0; c < 8 && p; c++) {
             *p++ = 0;
             icons[c] = p;
             p = strchr(p, '|');
+        }
+        if (p && p[1] == '~') { *p = 0; anim = p + 2; }
+    }
+    /* the transitions: "<ghost mask> <target>,<x>,<lift>,<dim>,<flash> ..." */
+    unsigned ghost = 0;
+    int nb = 0, bt[8], floating[8] = {0};
+    float bxp[8], blift[8], bdim[8], bflash[8];
+    if (anim) {
+        char *q = anim;
+        ghost = (unsigned)strtoul(q, &q, 16);
+        while (nb < 8 && q && *q == ' ') {
+            int t;
+            float a, b, c2, d;
+            if (sscanf(q + 1, "%d,%f,%f,%f,%f", &t, &a, &b, &c2, &d) != 5 || t < 0 || t > 7) break;
+            bt[nb] = t, bxp[nb] = a, blift[nb] = b, bdim[nb] = c2, bflash[nb] = d;
+            floating[t] = 1, nb++;
+            q = strchr(q + 1, ' ');
         }
     }
     rbox_edge(x, y, w, h, 5, 1, M_ROW_EDGE, M_ROW);
@@ -1386,30 +1511,31 @@ static void mod_colors(float x, float y, float w, float h, const char *v) {
         float *cr = color_rects + 4 * c;
         cr[0] = bx, cr[1] = by, cr[2] = bw, cr[3] = bh;
         ncolor = c + 1;
-        char k = row[c], num[4];
-        unsigned edge = RGBA(70, 74, 82, 255), fill = RGBA(26, 27, 31, 255), tc = M_DIM;
-        if (k == 'M') { edge = moving ? RGBA(110, 190, 255, 255) : M_GREEN; fill = moving ? RGBA(24, 50, 80, 255) : RGBA(36, 80, 32, 255); tc = RGBA(255, 255, 255, 255); }
-        else if (k == 'o') { edge = RGBA(120, 124, 134, 255); fill = RGBA(52, 55, 62, 255); tc = M_TEXT; }
-        else if (k == 's' || k == 'W') { edge = RGBA(255, 180, 60, 255); fill = k == 'W' ? RGBA(80, 56, 20, 255) : RGBA(60, 44, 20, 255); tc = RGBA(255, 226, 170, 255); }
-        else if (k == 'x') { edge = RGBA(200, 92, 80, 255); fill = RGBA(40, 26, 26, 255); tc = RGBA(255, 190, 180, 255); }   /* (the mod's, left out) */
-        if (c == cursor) rbox_edge(bx - 4, by - 4, bw + 8, bh + 8, 8, 2, RGBA(255, 255, 255, 255), RGBA(0, 0, 0, 0));
-        rbox_edge(bx, by, bw, bh, 6, k == '.' ? 1 : 2, edge, fill);
-        snprintf(num, sizeof num, "%d", c + 1);
-        /* the color's stock icon: a mod's there, else the game's (chara_2) */
-        char key[600];
-        unsigned pw, ph;
-        if (icons[c] && *icons[c]) snprintf(key, sizeof key, "%s", icons[c]);
-        else snprintf(key, sizeof key, "arc:ui/replace/chara/chara_2/chara_2_%s_%02d.bntx", base ? base : "", c);
-        int tex = base && *base ? picture(key, &pw, &ph) : 0;
-        if (tex) {
-            float is = fminf(bw, bh) - 8;
-            image_fit(bx + (bw - is) / 2, by + (bh - is) / 2, is, is, tex, pw, ph, OVERLAY_IMAGE, k == '.' || k == 'x' ? RGBA(170, 170, 176, 255) : RGBA(255, 255, 255, 255));
-            text_ex(bx + 5, by + bh - CELL_H * 0.6f - 3, 0.6f, 0, tc, tc, 0, num);
-        } else text_ex(bx + (bw - text_w(num, 1, 0)) / 2, by + (bh - CELL_H) / 2, 1, 0, tc, tc, 0, num);
-        if (k == 'o' || k == 's') disc(bx + bw - 9, by + 9, 3.5f, k == 's' ? RGBA(255, 180, 60, 255) : RGBA(170, 174, 182, 255));
-        if (k == 'x') text_ex(bx + bw - 14, by + 2, 0.7f, 0, RGBA(255, 120, 100, 255), RGBA(255, 120, 100, 255), 0, "x");
-        if (k == 's' || k == 'W') disc(bx + bw - 18, by + 9, 3.5f, RGBA(255, 180, 60, 255));
+        char k = row[c];
+        if (floating[c]) k = k == 'W' ? 'o' : k == 'M' ? '.' : k;   /* (its box drawn on its way, below: the place as without it) */
+        if (c == cursor && !floating[c]) rbox_edge(bx - 4, by - 4, bw + 8, bh + 8, 8, 2, RGBA(255, 255, 255, 255), RGBA(0, 0, 0, 0));
+        color_box(bx, by, bw, bh, k, c, moving, icons[c], base);
+        if (ghost & 1u << c) {   /* (where it loads now: an outline) */
+            unsigned gc = RGBA(110, 190, 255, 150);
+            float i = 5;
+            line(bx + i, by + i, bx + bw - i, by + i, 1.6f, gc);
+            line(bx + i, by + bh - i, bx + bw - i, by + bh - i, 1.6f, gc);
+            line(bx + i, by + i, bx + i, by + bh - i, 1.6f, gc);
+            line(bx + bw - i, by + i, bx + bw - i, by + bh - i, 1.6f, gc);
+        }
     }
+    for (int pass = 0; pass < 2; pass++)   /* (the selected mod's boxes on their way: the lifted one last, on top) */
+        for (int b = 0; b < nb; b++) {
+            if ((blift[b] > 0) != pass) continue;
+            float s = 1 + 0.1f * blift[b], ww = bw * s, hh = bh * s;
+            float bx = x0 + bxp[b] * (bw + gap) - (ww - bw) / 2, yy = by - (hh - bh) / 2 - 6 * blift[b];
+            if (blift[b] > 0) soft(bx + 4, yy + 8, ww - 8, hh - 4, 14, RGBA(0, 0, 0, (unsigned)(150 * blift[b])));
+            int t = bt[b];
+            if (t == cursor) rbox_edge(bx - 4, yy - 4, ww + 8, hh + 8, 8, 2, RGBA(255, 255, 255, 255), RGBA(0, 0, 0, 0));
+            color_box(bx, yy, ww, hh, row[t] == 'W' ? 'W' : 'M', t, moving, icons[t], base);
+            if (bdim[b] > 0) rbox(bx, yy, ww, hh, 6, RGBA(10, 12, 16, (unsigned)(150 * bdim[b])), RGBA(10, 12, 16, (unsigned)(150 * bdim[b])));
+            if (bflash[b] > 0) rbox(bx, yy, ww, hh, 6, RGBA(255, 255, 255, (unsigned)(170 * bflash[b])), RGBA(255, 255, 255, (unsigned)(170 * bflash[b])));
+        }
     if (moving) {
         unsigned b = RGBA(110, 190, 255, 255);
         text_ex(x0 - 24, mid - CELL_H / 2.0f, 1, 0, b, b, 0, "<");
@@ -1454,8 +1580,10 @@ static void dialog(float W, float H) {
     float dh = 64 + nl * (CELL_H + 6) + 30 + buttons_h + 24, dx = floorf((W - dw) / 2), dy = floorf((H - dh) / 2);
     soft(dx + 8, dy + 10, dw - 16, dh - 8, 24, RGBA(0, 0, 0, 140));
     rbox_edge(dx, dy, dw, dh, 8, 2, M_PANEL_EDGE, M_PANEL);
-    icon_warning(dx + 36, dy + 34, 22, RGBA(255, 196, 70, 255));
-    text_ex(dx + 60, dy + 22, 1.1f, 0.5f, RGBA(244, 246, 250, 255), RGBA(244, 246, 250, 255), 0, buf);
+    int over = buf[0] == '\1';   /* (the placement's question: the overlap's icon) */
+    if (over) icon_overlap(dx + 36, dy + 34, 22, OVERLAP_C);
+    else icon_warning(dx + 36, dy + 34, 22, RGBA(255, 196, 70, 255));
+    text_ex(dx + 60, dy + 22, 1.1f, 0.5f, RGBA(244, 246, 250, 255), RGBA(244, 246, 250, 255), 0, buf + over);
     float cy = dy + 64;
     for (int i = 0; i < nl; i++) {
         char one[200];
@@ -1631,7 +1759,7 @@ void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const 
     for (int i = 0; i < n; i++) {
         if (!shown[i] || i == button) continue;
         unsigned char k = (unsigned char)values[i][0];
-        list |= (k >= 6 && k <= 8) || k == 15 || k == 19 || k == 20;
+        list |= (k >= 6 && k <= 8) || k == 15 || k == 19 || k == 20 || k == 21;
         if (k == 19 && grid < 0) grid = i;
         if ((k == 14 || k == 18) && pic < 0) pic = i;
     }
@@ -1641,7 +1769,7 @@ void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const 
     for (int i = 0; i < n; i++) {
         if (!shown[i] || i == button) continue;
         unsigned char k = (unsigned char)values[i][0];
-        if ((k >= 6 && k <= 8) || k == 15 || k == 19 || k == 20) continue;
+        if ((k >= 6 && k <= 8) || k == 15 || k == 19 || k == 20 || k == 21) continue;
         if (k == 14 || k == 18) continue;
         float l = text_w(values[i] + (k < 32), 1, 0);
         if (k >= 3 && k <= 5) { if (l + 72 > callout_w) callout_w = l + 72; }
@@ -1816,8 +1944,9 @@ void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const 
             y += rh + gap;
             continue;
         }
-        if (kind == 15) {   /* a mod's card (the whole value: longer than val holds) */
-            mod_card(rx, ry, rw, rh, sel, values[i] + 1);
+        if (kind == 15 || kind == 21) {   /* a mod's card, a pack's color (the whole value: longer than val holds) */
+            if (kind == 15) mod_card(rx, ry, rw, rh, sel, values[i] + 1);
+            else mod_color_row(rx, ry, rw, rh, sel, values[i] + 1);
             y += rh + gap;
             continue;
         }

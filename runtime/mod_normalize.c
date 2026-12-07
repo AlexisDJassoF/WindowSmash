@@ -176,7 +176,7 @@ static void sound_name(const Sound *s, int color, const char *ext, char *out, si
 int mod_plan_line(const char *line, int *fix, int *rule, char *path, size_t pn, char *served, size_t sn) {
     char p[300], s[300];
     if (sscanf(line, "%d %d %299s %299s", fix, rule, p, s) != 4) return 0;
-    if (*fix < NFIX_RENAME || *fix > NFIX_HIDE || *rule < NR_REGION || *rule > NR_CHEER) return 0;
+    if (*fix < NFIX_RENAME || *fix > NFIX_HIDE || *rule < NR_REGION || *rule > NR_LAST) return 0;
     if (strlen(p) >= pn || strlen(s) >= sn) return 0;
     if (!strcmp(s, "-")) s[0] = 0;
     if (*fix != NFIX_HIDE && !s[0]) return 0;
@@ -358,6 +358,30 @@ int mod_normalize_analyze(const ModInfo *m, const char *root, ModReport *out) {
         ok = ok && add(r, mb >= 0 ? mb : k, NR_OWN_BANK, NF_FIXABLE, mb >= 0 ? NFIX_REPLACE : NFIX_ADD, bank,
                        "%s: %s with an ID of the mod's own%s", bank, mb >= 0 ? "the mod's bank served" : "a copy of the game's bank served", why);
     }
+    /* the game's databases a mod changes (music, series, stages, sound labels) while what they name cannot
+     * load: "Scott Pilgrim (Complete)" - its music in stream:, its series' icons new files - left the game
+     * on its loading screen at start. Those databases kept the game's (its skins still load). */
+    static const char *const DB[] = {"ui/param/database/ui_bgm_db.prc", "ui/param/database/ui_series_db.prc",
+                                     "ui/param/database/ui_gametitle_db.prc", "ui/param/database/ui_stage_db.prc",
+                                     "ui/param/database/ui_layout_db.prc", "sound/config/bgm_property.bin", "sound/param/soundlabelinfo.sli"};
+    char why[160] = "";
+    for (int k = 0; k < m->npaths && ok && !why[0]; k++) {
+        const char *p = m->paths[k];
+        if (!strncmp(p, "stream;", 7) || !strncmp(p, "stream:", 7)) snprintf(why, sizeof why, "its music (stream:) does not load yet");
+        else if (!strncmp(p, "ui/replace/series/", 18) && mod_game_file_hook) {
+            uint64_t n = 0;
+            void *b = mod_game_file_hook(p, &n);
+            if (!b) snprintf(why, sizeof why, "its series icons are new files");
+            free(b);
+        }
+    }
+    for (int k = 0; k < m->npaths && ok && why[0]; k++)
+        for (size_t d = 0; d < sizeof DB / sizeof DB[0]; d++)
+            if (!strcmp(m->paths[k], DB[d])) {
+                const char *name = strrchr(DB[d], '/') + 1;
+                ok = add(r, k, NR_DATABASE, NF_FIXABLE, NFIX_HIDE, NULL, "%s names what the mod adds, but %s: the game's stays (else the game can wait for it at start)",
+                         name, why);
+            }
     if (!ok) mod_report_free(out);
     return ok;
 }

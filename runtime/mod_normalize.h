@@ -16,7 +16,7 @@
 
 #include "mod_scan.h"
 
-#define NORMALIZE_VERSION 1
+#define NORMALIZE_VERSION 2   /* (raise it when a rule changes: the reports kept are made again; 2: game databases) */
 
 enum { NF_APPLIED, NF_FIXABLE, NF_WARNING };
 enum { NFIX_NONE, NFIX_RENAME, NFIX_REPLACE, NFIX_ADD, NFIX_HIDE };
@@ -28,7 +28,10 @@ enum {
     NR_DAMAGED,        /* a .nus3audio/.nus3bank that cannot be read */
     NR_ALL_COLORS,     /* a file of the fighter of no color: it changes every color */
     NR_CHEER,          /* a crowd cheer: the game's stays (mod-support 1.4j) */
+    NR_DATABASE,       /* a game database (music, series, stages...) naming what the mod brings that cannot load
+                        * (stream: music, a series icon not in the game): the game waits for it at start */
 };
+#define NR_LAST NR_DATABASE
 
 typedef struct ModFinding {
     int file;          /* the mod's path index (ModInfo.paths), -1 none */

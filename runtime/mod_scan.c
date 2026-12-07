@@ -420,7 +420,8 @@ static const char *color_dir(const char *p, int *c) {
  *   camera/fighter/<f>/cXX/...                 victory cameras
  *   effect/fighter/<f>/trail_cXX/..., effect/fighter/<f>/ef_<f>_cXX.eff
  *   sound/bank/fighter_voice/vc_<f>[_cheer]_cXX.*, sound/bank/fighter/se_<f>_cXX.*
- *   ui/replace[_patch]/chara/chara_N/chara_N_<f>_XX.bntx */
+ *   ui/replace[_patch]/chara/chara_N/chara_N_<f>_XX.bntx
+ *   boss/<f>boss/.../cXX/...                   the fighter's boss form (Ganondorf's beast: ganonboss) */
 static const char *path_color(const char *path, char *fighter, size_t n, int *color, int *digits) {
     const char *f = NULL, *at = NULL, *num;
     size_t fl = 0;
@@ -456,6 +457,11 @@ static const char *path_color(const char *path, char *fighter, size_t n, int *co
         *color = (num[0] - '0') * 10 + (num[1] - '0');
         *digits = 1;
         at = num;
+    } else if (!strncmp(path, "boss/", 5)) {
+        const char *slash = strchr(path + 5, '/');
+        if (!slash || slash - (path + 5) <= 4 || strncmp(slash - 4, "boss", 4)) return NULL;
+        f = path + 5, fl = (size_t)(slash - f) - 4;
+        at = color_dir(slash + 1, color);
     }
     if (!at || !fl) return NULL;
     snprintf(fighter, n, "%.*s", (int)fl, f);
@@ -603,6 +609,43 @@ int mod_path_fighter(const char *path, char *fighter, size_t n) {
     return 1;
 }
 
+/* fighter/<f>/model/body/cXX/...: a skin's body */
+static int body_path(const char *p, const char *f) {
+    size_t fl = strlen(f);
+    return !strncmp(p, "fighter/", 8) && !strncmp(p + 8, f, fl) && !strncmp(p + 8 + fl, "/model/body/c", 13);
+}
+
+/* A portrait or icon of a kind the game has per color (chara_N_<name>_0Y for another Y): its color's
+ * own, a skin's. Without the game (no mod_game_file_hook): every kind is. Kept per kind and name. */
+static int ui_per_color(const char *p) {
+    const char *name, *num;
+    size_t nl;
+    if (!portrait(p, &name, &nl, &num)) return 0;
+    if (!mod_game_file_hook) return 1;
+    const char *kind = strstr(p, "/chara_") + 1;   /* ("chara_3/chara_3_<name>_XX.bntx") */
+    static struct { char key[96]; int per; } seen[256];
+    static int nseen;
+    static void *(*seen_hook)(const char *, uint64_t *);
+    if (seen_hook != mod_game_file_hook) nseen = 0, seen_hook = mod_game_file_hook;
+    char key[96];
+    snprintf(key, sizeof key, "%.*s", (int)(num - kind), kind);   /* "chara_3/chara_3_<name>_" */
+    int c = (num[0] - '0') * 10 + (num[1] - '0');
+    for (int k = 0; k < nseen; k++)
+        if (!strcmp(seen[k].key, key)) return seen[k].per;
+    int per = 0;
+    for (int y = 0; y < MOD_COLORS && !per; y++) {
+        if (y == c) continue;
+        char game[160];
+        uint64_t size;
+        snprintf(game, sizeof game, "ui/replace/chara/%s%02d.bntx", key, y);
+        void *b = mod_game_file_hook(game, &size);
+        per = b != NULL;
+        free(b);
+    }
+    if (nseen < 256) snprintf(seen[nseen].key, sizeof seen[0].key, "%s", key), seen[nseen++].per = per;
+    return per;
+}
+
 /* What the files are: the fighters, colors and kinds */
 static void classify(ModInfo *m) {
     int nf = 0, count[16] = {0};
@@ -630,13 +673,18 @@ static void classify(ModInfo *m) {
         if (best < 0 || count[k] > count[best] || (count[k] == count[best] && strcmp(seen[k], seen[best]) < 0)) best = k;
     snprintf(m->fighter, sizeof m->fighter, "%s", best >= 0 ? seen[best] : "");
     m->fighters = nf;
+    unsigned skin = 0;   /* (the colors it brings a skin for: a body, or portraits the game has per color) */
     for (int i = 0; i < m->npaths; i++) {
         char f[64];
         int c;
         if (!mod_path_color(m->paths[i], f, sizeof f, &c) || strcmp(f, m->fighter)) continue;
-        if (c < MOD_COLORS) m->colors |= 1u << c;
-        else m->high_colors = 1;
+        if (c >= MOD_COLORS) { m->high_colors = 1; continue; }
+        m->colors |= 1u << c;
+        if (body_path(m->paths[i], m->fighter) || ui_per_color(m->paths[i])) skin |= 1u << c;
     }
+    /* mod-self-contained-colors: one fighter's skins are the colors occupied; the rest of its colors' files
+     * (accessories, its boss, effects in c00...) go with them (mod_color_plan) */
+    if (nf == 1 && skin) m->dep_colors = m->colors & ~skin, m->colors = skin;
     m->all_colors = m->colors;
 }
 
@@ -675,6 +723,10 @@ static void read_slots(ModList *l) {
         int a, b;
         ModInfo *m = &l->mods[cur];
         if (!is_color(from, strlen(from), &a) || a >= MOD_COLORS) continue;
+        if (!strcmp(f, m->fighter) && !(m->all_colors & 1u << a)) {   /* (not one of its skins: its files there go with them) */
+            fprintf(stderr, "[mods] %s: %s.%s = \"%s\": it has no skin in that color; ignored\n", m->key, f, from, to);
+            continue;
+        }
         if (!strcmp(to, "off")) {   /* palutena.c03 = "off": that color left out */
             if (!strcmp(f, l->mods[cur].fighter)) l->mods[cur].off |= 1u << a;
             continue;
@@ -705,7 +757,58 @@ int mod_path_off(const ModInfo *m, const char *path) {
     return mod_path_fighter(path, f, sizeof f) && !strcmp(f, m->fighter);
 }
 
-/* Which files of each enabled mod a mod before it already replaces */
+/* A mod's colors as loaded (moved, the ones left out not) */
+static unsigned loaded_colors(const ModInfo *m) {
+    unsigned out = 0;
+    for (int c = 0; c < MOD_COLORS; c++)
+        if (m->colors & 1u << c) {
+            int to = mod_color_to(m, c);
+            if (to >= 0 && to < MOD_COLORS) out |= 1u << to;
+        }
+    return out;
+}
+
+static int is_skin(const ModInfo *m) { return m->enabled && m->fighters == 1 && m->fighter[0] && m->colors; }
+
+/* Which enabled skins load in a color another one of the same fighter loads too, and which of them the
+ * game shows there (the first in the list's order, as mod_load_list) */
+static void find_overlaps(ModList *l) {
+    for (int i = 0; i < l->n; i++) {
+        ModInfo *m = &l->mods[i];
+        m->overlap = 0, m->overlap_shown = 0, m->overlap_with[0] = 0;
+        if (!is_skin(m)) continue;
+        unsigned mine = loaded_colors(m), first_here = mine;
+        for (int k = 0; k < l->n; k++) {
+            const ModInfo *o = &l->mods[k];
+            if (k == i || !is_skin(o) || strcmp(o->fighter, m->fighter)) continue;
+            unsigned both = mine & loaded_colors(o);
+            if (!both) continue;
+            if (!m->overlap) snprintf(m->overlap_with, sizeof m->overlap_with, "%s", o->name);
+            m->overlap |= both;
+            if (k < i) first_here &= ~both;   /* (a mod before it wins those) */
+        }
+        m->overlap_shown = !!(first_here & m->overlap);
+    }
+}
+
+/* Whether the same path of two mods comes from a skin over another: of their fighter, in a color both load */
+static int overlap_path(const ModInfo *a, const ModInfo *b, const char *dest) {
+    if (!(a->overlap & b->overlap) || strcmp(a->fighter, b->fighter)) return 0;
+    char f[64];
+    int c;
+    return mod_path_color(dest, f, sizeof f, &c) && c < MOD_COLORS && !strcmp(f, a->fighter) && (a->overlap & b->overlap & 1u << c);
+}
+
+int mod_has_shared_files(const ModInfo *m) {
+    char f[64];
+    int c;
+    for (int k = 0; k < m->npaths; k++)
+        if (!mod_path_color(m->paths[k], f, sizeof f, &c) && mod_path_fighter(m->paths[k], f, sizeof f) && !strcmp(f, m->fighter)) return 1;
+    return 0;
+}
+
+/* Which files of each enabled mod a mod before it already replaces (not those of a skin over another:
+ * find_overlaps says those) */
 static void find_conflicts(ModList *l) {
     size_t cap = 1;
     for (int i = 0; i < l->n; i++) cap += (size_t)l->mods[i].npaths;
@@ -730,6 +833,7 @@ static void find_conflicts(ModList *l) {
             while (table[at].path && strcmp(table[at].path, dest)) at = (at + 1) & (size - 1);
             if (table[at].path) {
                 ModInfo *o = &l->mods[table[at].mod];
+                if (overlap_path(m, o, dest)) continue;
                 if (!m->conflicts++) snprintf(m->conflict_with, sizeof m->conflict_with, "%s", o->name);
                 if (!o->conflicts++) snprintf(o->conflict_with, sizeof o->conflict_with, "%s", m->name);
                 continue;
@@ -789,6 +893,7 @@ int mod_scan(ModList *l, const char *root) {
     closedir(d);
     qsort(l->mods, (size_t)l->n, sizeof l->mods[0], by_key);
     read_slots(l);
+    find_overlaps(l);
     find_conflicts(l);
     return 1;
 }
@@ -1048,31 +1153,28 @@ static int moved_prc(const ModList *l, const ModInfo *m, const char *path, char 
  * there ("alp_inkling_c06_002_col": Splatsune Inku's hair, the game's c06 one); the color it goes to has
  * none of those names, and without them the hair is black. Each: the game's file of the color it was
  * made for, written to cache/mods/moved/<mod>/, a new file of the color it goes to. Appended to *v. */
-static void moved_textures(const ModList *l, const ModInfo *m, ModArcFile **v, int *n, int *cap) {
-    if (!mod_game_file_hook) return;
-    for (int k = 0; k < m->npaths; k++) {
-        const char *p = m->paths[k];
+static int dep_path(const ModInfo *m, const char *p);
+static void moved_texture_of(const ModList *l, const ModInfo *m, const char *p, const char *src, ModArcFile **v, int *n, int *cap) {
+    {
         size_t pl = strlen(p);
         char f[64], mdest[2048], dir[1100] = "";
         int c;
-        if (pl < 7 || strcmp(p + pl - 7, ".numatb") || !mod_path_color(p, f, sizeof f, &c) || strcmp(f, m->fighter)) continue;
+        if (pl < 7 || strcmp(p + pl - 7, ".numatb") || !mod_path_color(p, f, sizeof f, &c) || strcmp(f, m->fighter)) return;
         mod_dest_path(m, p, mdest, sizeof mdest);
-        if (!strcmp(mdest, p)) continue;   /* (not moved) */
+        if (!strcmp(mdest, p)) return;   /* (not moved) */
         moved_dir(mdest, dir, sizeof dir);
         const char *slash = strrchr(p, '/');
-        if (!*dir || !slash) continue;
+        if (!*dir || !slash) return;
         size_t dl = (size_t)(slash - p) + 1;
-        char src[4096];
-        snprintf(src, sizeof src, "%s/%s/%s", l->root, m->dir, m->real[k]);
         FILE *fp = fopen(src, "rb");
-        if (!fp) continue;
+        if (!fp) return;
         fseek(fp, 0, SEEK_END);
         long size = ftell(fp);
         rewind(fp);
         unsigned char *mat = size > 0 && size < (16 << 20) ? malloc((size_t)size + 1) : NULL;
         int ok = mat && fread(mat, 1, (size_t)size, fp) == (size_t)size;
         fclose(fp);
-        if (!ok) { free(mat); continue; }
+        if (!ok) { free(mat); return; }
         mat[size] = 0;
         int copied = 0;
         for (long i = 0; i < size; i++) {   /* (its names: a string after a byte that is not a letter, ended by a 0) */
@@ -1090,7 +1192,7 @@ static void moved_textures(const ModList *l, const ModInfo *m, ModArcFile **v, i
             if (has) continue;   /* (the mod's own) */
             mod_dest_path(m, path, dest, sizeof dest);
             for (int q = 0; q < *n && !has; q++) has = !strcmp((*v)[q].dest, dest);
-            if (has) continue;   /* (another material named it first) */
+            if (has) continue;   /* (another material named it first, or its color got it: mod_color_plan) */
             uint64_t gsize = 0;
             void *there = mod_game_file_hook(dest, &gsize);
             if (there) { free(there); continue; }   /* (the color it goes to has it: that one) */
@@ -1118,6 +1220,263 @@ static void moved_textures(const ModList *l, const ModInfo *m, ModArcFile **v, i
         free(mat);
         if (copied) fprintf(stderr, "[mods] %s: %s: %d of the game's textures it names copied with it\n", m->key, mdest, copied);
     }
+}
+
+/* Its own materials', and those its colors got (mod_color_plan: on ones only) */
+static void moved_textures(const ModList *l, const ModInfo *m, const ModColorFile *got, int ngot, ModArcFile **v, int *n, int *cap) {
+    if (!mod_game_file_hook) return;
+    char src[4096];
+    for (int k = 0; k < m->npaths; k++) {
+        if (dep_path(m, m->paths[k])) continue;
+        snprintf(src, sizeof src, "%s/%s/%s", l->root, m->dir, m->real[k]);
+        moved_texture_of(l, m, m->paths[k], src, v, n, cap);
+    }
+    for (int i = 0; i < ngot; i++) {
+        if (!(m->colors & 1u << got[i].color)) continue;
+        snprintf(src, sizeof src, "%s/%s/%s", l->root, m->dir, m->real[got[i].src]);
+        moved_texture_of(l, m, got[i].dest, src, v, n, cap);
+    }
+}
+
+/* ---- each color whole (mod-self-contained-colors): what each of a mod's skins gets from the others ---- */
+#define COLOR_PLAN_VERSION 1
+static int sound_half(const char *dest, size_t *base);
+static int remove_tree(const char *path);
+
+/* p (fighter f's, of a color) with its color made to: into out, 1 done */
+static int recolor(const char *f, const char *p, int to, char *out, size_t n) {
+    char pf[64];
+    int c, digits;
+    const char *at = path_color(p, pf, sizeof pf, &c, &digits);
+    snprintf(out, n, "%s", p);
+    if (!at || strcmp(pf, f) || c >= MOD_COLORS || (size_t)(at - p) + 3 > strlen(out)) return 0;
+    char *o = out + (at - p) + (digits ? 0 : 1);
+    if (!digits && !(isdigit((unsigned char)o[0]) && isdigit((unsigned char)o[1]) && !isdigit((unsigned char)o[2]))) return 0;
+    o[0] = (char)('0' + to / 10), o[1] = (char)('0' + to % 10);
+    return 1;
+}
+
+/* Its paths sorted, to tell whether it has one */
+typedef struct { const ModInfo *m; int *by; } PathIndex;
+static const ModInfo *index_of;
+static int by_path(const void *a, const void *b) { return strcmp(index_of->paths[*(const int *)a], index_of->paths[*(const int *)b]); }
+static int path_index_make(PathIndex *x, const ModInfo *m) {
+    x->m = m, x->by = malloc(sizeof(int) * (size_t)(m->npaths ? m->npaths : 1));
+    if (!x->by) return 0;
+    for (int k = 0; k < m->npaths; k++) x->by[k] = k;
+    index_of = m;
+    qsort(x->by, (size_t)m->npaths, sizeof(int), by_path);
+    return 1;
+}
+static int path_find(const PathIndex *x, const char *p) {   /* its index, -1 none */
+    int lo = 0, hi = x->m->npaths - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2, d = strcmp(x->m->paths[x->by[mid]], p);
+        if (!d) return x->by[mid];
+        if (d < 0) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+/* The game's files at a and b the same (both there): 1 */
+static int game_same(const char *a, const char *b) {
+    uint64_t na = 0, nb = 0;
+    unsigned char *x = mod_game_file_hook ? mod_game_file_hook(a, &na) : NULL, *y = x ? mod_game_file_hook(b, &nb) : NULL;
+    int same = x && y && na == nb && !memcmp(x, y, (size_t)na);
+    free(x), free(y);
+    return same;
+}
+
+static int plan_add(ModColorFile **v, int *n, int *cap, int color, const char *dest, int src, int dep) {
+    for (int i = 0; i < *n; i++)
+        if ((*v)[i].color == color && !strcmp((*v)[i].dest, dest)) return 1;   /* (the first wins) */
+    if (*n == *cap) {
+        ModColorFile *q = realloc(*v, sizeof **v * (size_t)(*cap = *cap ? *cap * 2 : 64));
+        if (!q) return 0;
+        *v = q;
+    }
+    char *d = strdup(dest);
+    if (!d) return 0;
+    (*v)[(*n)++] = (ModColorFile){color, d, src, dep};
+    return 1;
+}
+
+void mod_color_plan_free(ModColorFile *v, int n) {
+    for (int i = 0; i < n; i++) free(v[i].dest);
+    free(v);
+}
+
+/* Whether mod m gets a plan: one fighter's skins, more than one, or with files of other colors */
+static int plan_wanted(const ModInfo *m) {
+    return m->fighters == 1 && m->fighter[0] && m->all_colors && (m->dep_colors || (m->all_colors & (m->all_colors - 1)));
+}
+
+/* Its skin with the most model files of the fighter (the lowest of a tie): what the others take after */
+static int plan_ref(const ModInfo *m) {
+    int count[MOD_COLORS] = {0}, best = -1;
+    char pre[96];
+    snprintf(pre, sizeof pre, "fighter/%s/model/", m->fighter);
+    for (int k = 0; k < m->npaths; k++) {
+        char f[64];
+        int c;
+        if (!strncmp(m->paths[k], pre, strlen(pre)) && mod_path_color(m->paths[k], f, sizeof f, &c) && !strcmp(f, m->fighter) && c < MOD_COLORS)
+            count[c]++;
+    }
+    for (int c = 0; c < MOD_COLORS; c++)
+        if (m->all_colors & 1u << c && (best < 0 || count[c] > count[best])) best = c;
+    return best;
+}
+
+/* The plan worked out: for each of its skins X, the files of its reference color R it does not bring in X
+ * that the game has the same in R and X (a color's sound: both halves or neither), then the files of its
+ * colors with no skin, each at X's place */
+static int plan_compute(const ModInfo *m, int ref, const PathIndex *ix, ModColorFile **out) {
+    ModColorFile *v = NULL;
+    int n = 0, cap = 0;
+    char px[2048], f[64];
+    int c;
+    for (int k = 0; k < m->npaths && mod_game_file_hook; k++) {
+        const char *p = m->paths[k];
+        if (!mod_path_color(p, f, sizeof f, &c) || strcmp(f, m->fighter) || c != ref) continue;
+        uint64_t gs = 0;
+        unsigned char *g = NULL;
+        int tried = 0;
+        for (int x = 0; x < MOD_COLORS; x++) {
+            if (x == ref || !(m->all_colors & 1u << x) || !recolor(m->fighter, p, x, px, sizeof px) || path_find(ix, px) >= 0) continue;
+            if (!tried) g = mod_game_file_hook(p, &gs), tried = 1;
+            if (!g) break;
+            uint64_t xs = 0;
+            unsigned char *gx = mod_game_file_hook(px, &xs);
+            if (gx && xs == gs && !memcmp(gx, g, (size_t)gs)) plan_add(&v, &n, &cap, x, px, k, 0);
+            free(gx);
+        }
+        free(g);
+    }
+    /* a color's sound whole: a half only with the other (given too, or the game's the same in both colors) */
+    for (int i = 0; i < n; i++) {
+        size_t base;
+        int h = sound_half(v[i].dest, &base);
+        if (!h) continue;
+        char other[2048], other_ref[2048];
+        snprintf(other, sizeof other, "%.*s%s", (int)base, v[i].dest, h == 1 ? ".nus3bank" : ".nus3audio");
+        int with = 0;
+        for (int j = 0; j < n && !with; j++) with = j != i && v[j].color == v[i].color && !strcmp(v[j].dest, other);
+        if (with) continue;
+        recolor(m->fighter, other, ref, other_ref, sizeof other_ref);
+        if (path_find(ix, other_ref) >= 0 || path_find(ix, other) >= 0 || !game_same(other_ref, other)) v[i].dep = -1;   /* (dropped below) */
+    }
+    int w = 0;
+    for (int i = 0; i < n; i++) {
+        if (v[i].dep < 0) { free(v[i].dest); continue; }
+        v[w++] = v[i];
+    }
+    n = w;
+    /* the files of its colors with no skin: with each skin (a portrait of no color's kind stays where it is) */
+    for (int k = 0; k < m->npaths && m->dep_colors; k++) {
+        const char *p = m->paths[k];
+        int digits;
+        if (!path_color(p, f, sizeof f, &c, &digits) || strcmp(f, m->fighter) || c >= MOD_COLORS || !(m->dep_colors & 1u << c) || digits) continue;
+        for (int x = 0; x < MOD_COLORS; x++)
+            if (m->all_colors & 1u << x && recolor(m->fighter, p, x, px, sizeof px) && path_find(ix, px) < 0) plan_add(&v, &n, &cap, x, px, k, 1);
+    }
+    *out = v;
+    return n;
+}
+
+/* cache/mods/colors/<its hash>: into out */
+static void plan_dir(const ModList *l, const ModInfo *m, char *out, size_t n) {
+    char cache[2048];
+    mod_normalize_cache(l->root, cache, sizeof cache);
+    uint64_t h = mod_content_hash(m, l->root) ^ (0x9e3779b97f4a7c15ull * COLOR_PLAN_VERSION);
+    snprintf(out, n, "%s/colors/%016llx", cache, (unsigned long long)h);
+}
+
+static int plan_read(const char *file, const PathIndex *ix, ModColorFile **out, int *ref) {
+    FILE *fp = fopen(file, "rb");
+    if (!fp) return -1;
+    ModColorFile *v = NULL;
+    int n = 0, cap = 0, ok = 1;
+    char line[4400];
+    *ref = -1;
+    while (ok && fgets(line, sizeof line, fp)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "# reference c", 13)) { *ref = atoi(line + 13); continue; }
+        if (!line[0] || line[0] == '#') continue;
+        char *t1 = strchr(line, '\t'), *t2 = t1 ? strchr(t1 + 1, '\t') : NULL, *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
+        if (!t3 || line[0] != 'c') { ok = 0; break; }
+        *t1 = *t2 = *t3 = 0;
+        int k = path_find(ix, t2 + 1);
+        ok = k >= 0 && plan_add(&v, &n, &cap, atoi(line + 1), t1 + 1, k, !strcmp(t3 + 1, "dep"));
+    }
+    fclose(fp);
+    if (!ok) { mod_color_plan_free(v, n); return -1; }   /* (not this mod's any more: made again) */
+    *out = v;
+    return n;
+}
+
+int mod_color_plan(const ModList *l, const ModInfo *m, ModColorFile **out, int *ref) {
+    *out = NULL, *ref = -1;
+    if (!plan_wanted(m)) return 0;
+    PathIndex ix;
+    if (!path_index_make(&ix, m)) return 0;
+    char dir[2300], file[2400];
+    plan_dir(l, m, dir, sizeof dir);
+    snprintf(file, sizeof file, "%s/plan.txt", dir);
+    int n = plan_read(file, &ix, out, ref);
+    if (n < 0) {
+        *ref = plan_ref(m);
+        n = plan_compute(m, *ref, &ix, out);
+        if (mod_game_file_hook) {   /* (without the game: worked out for now, not kept) */
+            size_t cap = 256 + (size_t)n * 4400, o = 0;
+            char *text = malloc(cap);
+            if (text) {
+                o += (size_t)snprintf(text + o, cap - o, "# mod-self-contained-colors v%d: %s\n# reference c%02d\n", COLOR_PLAN_VERSION, m->key, *ref);
+                for (int i = 0; i < n && o < cap; i++)
+                    o += (size_t)snprintf(text + o, cap - o, "c%02d\t%s\t%s\t%s\n", (*out)[i].color, (*out)[i].dest, m->paths[(*out)[i].src],
+                                          (*out)[i].dep ? "dep" : "shared");
+                if (o >= cap || !write_same(file, (unsigned char *)text, o)) fprintf(stderr, "[mods] %s: cannot write %s\n", m->key, file);
+                else fprintf(stderr, "[mods] %s: each color whole: %d file%s given to its colors (%s)\n", m->key, n, n == 1 ? "" : "s", file);
+                free(text);
+            }
+        }
+    }
+    free(ix.by);
+    return n;
+}
+
+int mod_colors_tidy(const ModList *l) {
+    if (l->off || !l->n) return 0;
+    char cache[2048], dir[2200], mine[2300];
+    mod_normalize_cache(l->root, cache, sizeof cache);
+    snprintf(dir, sizeof dir, "%s/colors", cache);
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int gone = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        int known = 0;
+        for (int i = 0; i < l->n && !known; i++) {
+            plan_dir(l, &l->mods[i], mine, sizeof mine);
+            known = !strcmp(strrchr(mine, '/') + 1, e->d_name);
+        }
+        if (known) continue;
+        char p[4096];
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        gone += !remove_tree(p);
+    }
+    closedir(d);
+    return gone;
+}
+
+/* One of its paths that does not load where it is: a file of a color with no skin (it goes with its
+ * skins: mod_color_plan), not a portrait */
+static int dep_path(const ModInfo *m, const char *p) {
+    char f[64];
+    int c, digits;
+    return m->dep_colors && m->fighters == 1 && path_color(p, f, sizeof f, &c, &digits) && !digits && !strcmp(f, m->fighter) && c < MOD_COLORS &&
+           (m->dep_colors & 1u << c);
 }
 
 int mod_load_list(const ModList *l, ModArcFile **out) {
@@ -1167,7 +1526,7 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
                 snprintf(added_src, sizeof added_src, "%s/%s", pdir, y->served);
             }
             if (!strncmp(p, "stream;", 7) || !strncmp(p, "stream:", 7)) continue;
-            if (mod_path_off(m, p)) continue;
+            if (mod_path_off(m, p) || dep_path(m, p)) continue;   /* (a color with no skin: its files go with the skins, below) */
             char dest[2048], src[4096], dir[1100] = "";
             mod_dest_path(m, p, dest, sizeof dest);
             for (int x = 0; x < nnf && !*dir; x++)
@@ -1203,8 +1562,40 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
             f->mtime = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
             n++;
         }
+        /* what each of its skins gets from its other colors (mod-self-contained-colors): files of their own,
+         * after the ones the mod brings */
+        ModColorFile *got;
+        int ref, ngot = mod_color_plan(l, m, &got, &ref);
+        for (int g = 0; g < ngot; g++) {
+            const ModColorFile *x = &got[g];
+            if (!(m->colors & 1u << x->color) || mod_path_off(m, x->dest)) continue;
+            int hidden = 0, own_bank = 0;
+            for (int y = 0; planned && y < plan.n; y++)
+                if (plan.v[y].file == x->src) hidden |= plan.v[y].fix == NFIX_HIDE, own_bank |= plan.v[y].fix == NFIX_REPLACE;
+            if (hidden) continue;
+            char dest[2048], src[4096], dir[1100] = "";
+            mod_dest_path(m, x->dest, dest, sizeof dest);
+            if (strcmp(dest, x->dest)) moved_dir(dest, dir, sizeof dir);
+            snprintf(src, sizeof src, "%s/%s/%s", l->root, m->dir, m->real[x->src]);
+            struct stat st;
+            if (stat(src, &st) || !S_ISREG(st.st_mode) || !st.st_size) continue;
+            if (n == cap) {
+                ModArcFile *q = realloc(v, sizeof *v * (size_t)(cap = cap ? cap * 2 : 256));
+                if (!q) break;
+                v = q;
+            }
+            ModArcFile *f = &v[n];
+            memset(f, 0, sizeof *f);
+            f->dest = strdup(dest), f->src = strdup(src), f->mod = strdup(m->key), f->dir = *dir ? strdup(dir) : NULL;
+            if (!f->dest || !f->src || !f->mod || (*dir && !f->dir)) { free(f->dest); free(f->src); free(f->mod); free(f->dir); break; }
+            f->mod_hash = mh, f->bank_id = own_bank;
+            f->size = (uint64_t)st.st_size;
+            f->mtime = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
+            n++;
+        }
         if (planned) mod_report_free(&plan);
-        moved_textures(l, m, &v, &n, &cap);
+        moved_textures(l, m, got, ngot, &v, &n, &cap);
+        mod_color_plan_free(got, ngot);
         for (int x = 0; x < nnf; x++) free(nf[x].path), free(nf[x].dir);
         free(nf);
     }
@@ -1393,18 +1784,7 @@ int mod_occupant(const ModList *l, int i, int delta) {
 int mod_move(ModList *l, int i, int delta, char *err, size_t n) {
     if (!mod_can_move(l, i, delta)) { snprintf(err, n, "It cannot go there: only colors 1 to 8 of the same body"); return 0; }
     if (!delta) return 1;
-    ModInfo *m = &l->mods[i];
-    int other = mod_occupant(l, i, delta);
-    unsigned mine = dest_colors(m, 0);
-    if (other >= 0) {   /* a single-color mod there: it takes this one's place */
-        ModInfo *o = &l->mods[other];
-        unsigned theirs = dest_colors(o, 0);
-        if (!(theirs & (theirs - 1)) && !(mine & (mine - 1))) {
-            int from = __builtin_ctz(o->colors), at = __builtin_ctz(mine);
-            o->to[from] = (signed char)(at == from ? -1 : at);
-            o->from_name = 0;
-        }
-    }
+    ModInfo *m = &l->mods[i];   /* (a mod already there stays: the menu asked what to do with it) */
     for (int c = 0; c < MOD_COLORS; c++)
         if (m->colors & 1u << c) {
             int to = mod_color_to(m, c) + delta;
@@ -1415,6 +1795,57 @@ int mod_move(ModList *l, int i, int delta, char *err, size_t n) {
     fprintf(stderr, "[mods] %s moved %+d\n", m->key, delta);
     rescan_keep(l);
     return 1;
+}
+
+/* Whether the game's body of the fighter's color to is the one color from was made for */
+static int same_body(const char *fighter, int from, int to) {
+    if (!mod_body_hook || from == to) return 1;
+    uint64_t a = mod_body_hook(fighter, from), b = mod_body_hook(fighter, to);
+    return !a || !b || a == b;
+}
+
+/* Its color (loaded, not left out) that loads at dest, or -1 */
+static int color_at(const ModInfo *m, int dest) {
+    for (int c = 0; c < MOD_COLORS; c++)
+        if (m->colors & 1u << c && mod_color_to(m, c) == dest) return c;
+    return -1;
+}
+
+int mod_can_move_slot(const ModList *l, int i, int c, int to) {
+    if (i < 0 || i >= l->n || c < 0 || c >= MOD_COLORS || to < 0 || to >= MOD_COLORS) return 0;
+    const ModInfo *m = &l->mods[i];
+    if (!m->fighter[0] || m->fighters != 1 || !(m->colors & 1u << c)) return 0;
+    if (!same_body(m->fighter, c, to)) return 0;
+    int k = color_at(m, to);   /* (another of its own there: it goes where c loads now) */
+    return k < 0 || k == c || same_body(m->fighter, k, mod_color_to(m, c));
+}
+
+int mod_move_slot(ModList *l, int i, int c, int to, char *err, size_t n) {
+    if (!mod_can_move_slot(l, i, c, to)) { snprintf(err, n, "It cannot go there: only colors 1 to 8 of the same body"); return 0; }
+    ModInfo *m = &l->mods[i];
+    int at = mod_color_to(m, c);
+    if (at == to) return 1;
+    int k = color_at(m, to);
+    if (k >= 0) m->to[k] = (signed char)(at == k ? -1 : at);   /* (its own color there: the two swap) */
+    m->to[c] = (signed char)(to == c ? -1 : to);
+    m->from_name = 0;
+    if (!mod_slots_save(l)) { snprintf(err, n, "Cannot write %s", SLOTS_FILE); return 0; }
+    fprintf(stderr, "[mods] %s: color %d moved to %d%s\n", m->key, c + 1, to + 1, k >= 0 ? " (swapped)" : "");
+    rescan_keep(l);
+    return 1;
+}
+
+int mod_occupants(const ModList *l, int i, unsigned want, int *who, unsigned *where, int max) {
+    if (i < 0 || i >= l->n) return 0;
+    const ModInfo *m = &l->mods[i];
+    int k = 0;
+    for (int j = 0; j < l->n && k < max; j++) {
+        const ModInfo *o = &l->mods[j];
+        if (j == i || !is_skin(o) || strcmp(o->fighter, m->fighter)) continue;
+        unsigned both = loaded_colors(o) & want;
+        if (both) who[k] = j, where[k] = both, k++;
+    }
+    return k;
 }
 
 int mod_set_slot_off(ModList *l, int i, int c, int off, char *err, size_t n) {
@@ -1509,6 +1940,13 @@ void mod_load_bank_ids(ModArcFile *v, int w) { (void)v; (void)w; }
 int mod_load_audio_pairs(ModArcFile *v, int w) { (void)v; return w; }
 int mod_set_slot_off(ModList *l, int i, int c, int off, char *err, size_t n) { (void)l; (void)i; (void)c; (void)off; snprintf(err, n, "Not on Windows"); return 0; }
 int mod_path_off(const ModInfo *m, const char *path) { (void)m; (void)path; return 0; }
+int mod_can_move_slot(const ModList *l, int i, int c, int to) { (void)l; (void)i; (void)c; (void)to; return 0; }
+int mod_move_slot(ModList *l, int i, int c, int to, char *err, size_t n) { (void)l; (void)i; (void)c; (void)to; snprintf(err, n, "Not on Windows"); return 0; }
+int mod_occupants(const ModList *l, int i, unsigned want, int *who, unsigned *where, int max) { (void)l; (void)i; (void)want; (void)who; (void)where; (void)max; return 0; }
+int mod_has_shared_files(const ModInfo *m) { (void)m; return 0; }
+int mod_color_plan(const ModList *l, const ModInfo *m, ModColorFile **out, int *ref) { (void)l; (void)m; *out = NULL; *ref = -1; return 0; }
+void mod_color_plan_free(ModColorFile *v, int n) { (void)n; free(v); }
+int mod_colors_tidy(const ModList *l) { (void)l; return 0; }
 #endif
 
 int mod_gameplay_warning(const ModList *l, char *out, size_t n) {

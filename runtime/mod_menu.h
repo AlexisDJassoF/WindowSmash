@@ -7,8 +7,12 @@
  * opens the tile's page: its eight colors, its mods as cards and the selected one's detail beside
  * them, and B (Esc) goes back to the grid. There, A enables or disables the mod, X (Delete) asks
  * whether to delete it - Cancel chosen when the question opens -, the right trigger (M) moves it to
- * another color of its fighter (left/right, A places it there, B cancels; up/down choose one of its
- * colors and X leaves it out or takes it back - mod-normalizer's slots), the left trigger (S)
+ * another color of its fighter (left/right, A places it there, B cancels; placed on a color another
+ * skin loads, a question asks what to do with that one - mod-slot-overlap-and-split). A mod of several
+ * colors (a pack) has an accordion (mod-slot-accordion): right opens it (closing another), left closes
+ * it; each of its colors is a row under its card - A turns that color on or off (mod-normalizer's
+ * slots), the right trigger moves it alone (left/right, A places it, B cancels: back to its row), the
+ * preview shows it. The left trigger (S)
  * shares it in the rooms hosted here or not (netplay-mod-sync); and Y (F) opens the folder on both.
  * Changes apply at the next Play.
  *
@@ -21,6 +25,7 @@
 #include "mod_scan.h"
 
 #define MENU_HOSTS 14   /* the hosts whose room mods are kept (mods/.netplay), listed under the mods: X deletes them */
+#define MENU_MAX_ROWS 256   /* the rows the menu scrolls, at most (an accordion that would pass them does not open) */
 
 enum { MOD_EV_NONE, MOD_EV_BACK, MOD_EV_OPEN_FOLDER,
        MOD_EV_NO_MODS };   /* what mod_menu_event says to do (the recovery's: start without mods, this once) */
@@ -29,11 +34,22 @@ enum { NORM_OPT_FIX, NORM_OPT_DISABLE, NORM_OPT_KEEP, NORM_OPT_FIX_ALL,         
        NORM_OPT_SUM_FIX, NORM_OPT_SUM_REVIEW, NORM_OPT_SUM_KEEP };                  /* and the summary's, with many to ask */
 #define NORM_SUMMARY 3    /* more mods than this to ask about: one question for them all first */
 enum { NORM_NONE, NORM_PENDING, NORM_FIXED, NORM_KEPT };   /* a mod's check: nothing to say, not chosen yet, fixed, left as it is */
+/* The placement's question (mod-slot-overlap-and-split): a skin placed on a color another enabled skin of
+ * its fighter loads - leave that color of the other out (or disable it, if it is its only one), swap the
+ * two, place it anyway (both there: the overlap's mark), cancel */
+enum { PLACE_OPT_LEAVE_OUT, PLACE_OPT_DISABLE, PLACE_OPT_SWAP, PLACE_OPT_ANYWAY, PLACE_OPT_CANCEL };
+#define PLACE_MAX 8       /* the other skins asked about for one placement, at most */
+enum { MOVING_NO, MOVING_MOD, MOVING_COLOR };   /* ModMenu.moving */
+/* The colors row's transitions (mod-slot-overlap-and-split D9), in seconds: a box's slide (ease-out), the
+ * chosen color's lift, the landing's flash */
+#define ANIM_SLIDE 0.12f
+#define ANIM_LIFT 0.12f
+#define ANIM_FLASH 0.25f
 
 /* A tile's mods, counted when the folder is read: the marks from the enabled ones alone */
 typedef struct RosterSum {
     int on, off;              /* its mods (and rooms' mods, in Other) enabled, disabled */
-    char mark;                /* 'x' a problem of colors, '!' a warning, 0 none */
+    char mark;                /* 'x' a problem of colors (c08+), 'o' a skin over another, '!' a warning, 0 none (in that order) */
     char why[120];            /* the first one's reason */
 } RosterSum;
 
@@ -55,13 +71,16 @@ typedef struct ModMenu {
     RosterSum sum[ROSTER_TILES];
     int page[MOD_MAX + MENU_HOSTS], npage, pmods;   /* the page's items (the mods first, then hosts: l->n + k), how many mods */
     int sel;                  /* the mod selected (-1: none); l->n and up: a host's room mods (hosts[sel - l->n]) */
+    int sel_c;                /* its row: -1 its card, else one of its own colors (c of all_colors) in its accordion */
+    int open;                 /* the mod whose accordion is open (-1 none); open_key: its key, kept over a reload */
+    char open_key[128];
     HostSummary hosts[MENU_HOSTS];
     int nhosts;
     uint64_t in_use;          /* the host whose room mods this start uses (SSBU_ROOM_MODS), 0 none */
     int in_use_mode;
     int on_button;            /* Open Mods Folder selected instead */
     int dialog, dialog_sel;   /* 1 the delete question open (0 Cancel, 1 Delete); 2 the recovery's (an option of rec_opts);
-                               * 3 the normalizer's (an option of norm_opts) */
+                               * 3 the normalizer's (an option of norm_opts); 4 the placement's (an option of place_opts) */
     Recovery rec;             /* the recovery's: what happened last time (mod_recovery.h) */
     char rec_dir[1024];       /* (cache/mods: last_good.txt) */
     int rec_opts[4], nrec_opts;
@@ -73,13 +92,34 @@ typedef struct ModMenu {
     int norm_summary;                            /* 1: the summary's question comes (or is open) first */
     int norm_opts[4], nnorm_opts;
     char norm_text[700];      /* the question's title and text */
-    int moving, delta;        /* moving the selected mod: by how many colors so far */
-    int slot_at;              /* while moving: the mod's own color up/down chose (X leaves it out or takes it back) */
-    int preview;              /* which of the selected mod's colors its preview shows (left/right) */
+    int moving, delta;        /* MOVING_*: the selected mod, all its colors by delta so far; or one of them (slot_at) to slot_to */
+    int slot_at;              /* MOVING_COLOR: the mod's own color moved alone (-1 otherwise) */
+    int slot_to;              /* MOVING_COLOR: where that color goes (another of its own there: the two swap) */
+    /* the placement waiting for its question's answers: the mod, all its colors by pend_delta or its color
+     * pend_c to pend_to; the other skins there (keys) and which of their colors as loaded, the one asked now */
+    char pend_key[128];
+    int pend_color, pend_delta, pend_c, pend_to;
+    char place_key[PLACE_MAX][128];
+    unsigned place_where[PLACE_MAX];
+    int place_n, place_at;
+    int place_opts[4], nplace_opts;
+    char place_done[160];     /* what the answers did so far (", B's color 7 left out"), for the note */
+    /* the colors row's transitions: the selected mod's boxes, by its own color c (mod_menu_tick) */
+    int anim_sel;             /* the mod they are of (another selected: they start where they are) */
+    float anim_x[MOD_COLORS], anim_from[MOD_COLORS];   /* where box c is drawn and where its slide began (in colors) */
+    int anim_to[MOD_COLORS];  /* where it goes (-1: no box) */
+    float anim_t;             /* the slide's time so far (ANIM_SLIDE and over: done) */
+    float anim_lift;          /* 0-1: the chosen color's box lifted, the others dimmed (MOVING_COLOR) */
+    int anim_lift_c;          /* the color lifted */
+    float anim_flash;         /* the landing's time left; anim_flash_mask: its colors */
+    unsigned anim_flash_mask;
     char note[200];           /* what the last action did, for the footer ('!' first: it failed) */
 } ModMenu;
 
 void mod_menu_init(ModMenu *m, ModList *l);
+/* The colors row's transitions moved on by dt seconds (each frame, before the rows are asked for): 1 while
+ * something still moves */
+int mod_menu_tick(ModMenu *m, float dt);
 void mod_menu_reload(ModMenu *m);   /* the folder read again, the same mod selected */
 /* MENU_UP/DOWN/LEFT/RIGHT/ACCEPT/BACK/DELETE/FOLDER/MOVE/SHARE/REVIEW, or MENU_CHAR c (f, m, s, n): a MOD_EV_* */
 int mod_menu_event(ModMenu *m, int event, int c);
@@ -97,8 +137,8 @@ int mod_menu_click_tile(ModMenu *m, int tile);
 void mod_menu_set_cols(ModMenu *m, int cols);
 
 /* The rows gfx_menu draws (keys: 7, the seventh the review's). The grid: '\23' (every tile, the cursor, the label), then the button. A
- * tile's page: its colors ('\24', not in Other's), a card per mod (or a note when there are none), the
- * detail (a picture beside them), then the button. keys: what the hints name - accept, delete, move, open the folder,
+ * tile's page: its colors ('\24', not in Other's), a card per mod (or a note when there are none) - the
+ * open accordion's colors ('\25') under its card -, the detail (a picture beside them), then the button. keys: what the hints name - accept, delete, move, open the folder,
  * back, share (a pad's "^XS"... or a key) */
 int mod_menu_rows(const ModMenu *m);
 int mod_menu_button_row(const ModMenu *m);
@@ -120,7 +160,8 @@ int mod_menu_normalize(ModMenu *m);
 /* The question open, for overlay_menu_dialog: its text ('\t' between the title and the question, then
  * '\t' and its buttons' labels with '|' between them: none, Cancel and Delete) */
 void mod_menu_dialog_text(const ModMenu *m, char *out, unsigned n);
-/* A click on row (its card selected; on its Enabled/Disabled tag, toggled) or on the question's
+/* A click on row (its card or color selected; on its tag, toggled; on a pack's card already selected, its
+ * accordion opened or closed) or on the question's
  * buttons (which: 0 Cancel, 1 Delete): a MOD_EV_* */
 int mod_menu_click_row(ModMenu *m, int row, int on_tag);
 int mod_menu_click_dialog(ModMenu *m, int which);
@@ -128,5 +169,8 @@ int mod_menu_click_dialog(ModMenu *m, int which);
  * selected mod moved there: A or "place it here" leaves it) */
 int mod_menu_click_action(ModMenu *m, int k);
 int mod_menu_click_color(ModMenu *m, int c);
+/* The selected mod's accordion, for the footer's hint: 0 none (one color, moving, a question), 1 closed
+ * (right opens it), 2 open (left closes it) */
+int mod_menu_accordion(const ModMenu *m);
 /* text as the overlay's font draws it (printable ASCII: accented letters without their accents) */
 void mod_ascii(const char *text, char *out, unsigned n);

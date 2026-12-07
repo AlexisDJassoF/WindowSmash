@@ -9,8 +9,9 @@
  *                          then not at all
  *   gameplay mods          always listed (who joins must know); their files only in a private room,
  *                          with share_mods on and the mod not marked No share
- * up to MANI_MODS mods, MANI_FILES files and MANI_TOTAL bytes in all, MANI_FILE_MAX a file: a mod
- * past those is left out ("[mods]" in the log). Downloaded mods (mods/.netplay) are never in it.
+ * up to MANI_MODS mods, MANI_FILES files and the host's total (ManiOptions.total: MANI_TOTAL unless it chose
+ * another, or none) in all, MANI_FILE_MAX a file: a mod past those is left out by the host; who joins takes the
+ * total the host chose ("[mods]" in the log). Downloaded mods (mods/.netplay) are never in it.
  *
  * Encoding, every number big-endian:
  *   "SNMF" version u8, host_id u64, host name[32], flags u8 (1: a lobby's room), mods u8, files u16
@@ -33,9 +34,10 @@
 
 #define MANI_VERSION 3          /* (the highest read; 2 is sent when no mod has corrections) */
 #define MANI_PLAN_MAX 8192      /* a mod's corrections' text, at most */
-#define MANI_MODS 128
+#define MANI_MODS 255           /* (the encoding's mods u8: its most) */
 #define MANI_FILES 20000
-#define MANI_TOTAL (4ull << 30)
+#define MANI_TOTAL (4ull << 30)          /* the host's default (netplay.ini's room_mods_size) */
+#define MANI_NO_LIMIT UINT64_MAX         /* ManiOptions.total: every shared mod, whatever their size (room_mods_limit = off) */
 #define MANI_FILE_MAX (128u << 20)
 #define MANI_PATH 256
 #define MANI_NAME 32                    /* the host's name (net.h's NAME_LEN) */
@@ -80,6 +82,7 @@ typedef struct ManiOptions {
     int lobby;              /* the online lobby: gameplay mods without their files */
     int share;              /* share_mods */
     const char *hash_cache; /* the file the files' hashes are kept in between starts (NULL: none) */
+    uint64_t total;         /* its files' bytes in all, at most: 0 MANI_TOTAL, MANI_NO_LIMIT none */
 } ManiOptions;
 
 /* A path a room's mod may have: lower case letters, digits and _ . - + between '/', in one of

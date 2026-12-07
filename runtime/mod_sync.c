@@ -65,7 +65,7 @@ static void build_thread(void *unused) {
         int ok = 0;
         if (l) {
             mod_scan(l, h.mods);
-            ManiOptions o = {h.host_id, h.name, h.lobby, h.share, h.hash_cache[0] ? h.hash_cache : NULL};
+            ManiOptions o = {h.host_id, h.name, h.lobby, h.share, h.hash_cache[0] ? h.hash_cache : NULL, h.total};
             ok = mani_build(&m, l, &o) && mani_encode(&m, &b, &n);
             if (!ok) mani_free(&m);
             mod_list_free(l);
@@ -201,7 +201,7 @@ static void serve_thread(void *unused) {
         mod_lock(&host_lock);
         while (gets_head == gets_tail) mod_wait(&host_wake, &host_lock, 1000);
         Get g = gets[gets_tail++ % GETS];
-        long rate = host.rate > 0 ? host.rate : 4L << 20;
+        long rate = host.rate > 0 ? host.rate : host.rate < 0 ? 0 : 4L << 20;   /* (0 here: no limit) */
         int ok = hosting && ready, gameplay = 0;
         char path[4096] = "";
         uint32_t size = 0;
@@ -238,7 +238,7 @@ static void serve_thread(void *unused) {
         for (uint32_t b = g.first; b < g.first + g.count && b < blocks; b++) {
             size_t len = size - (size_t)b * MOD_BLOCK < MOD_BLOCK ? size - (size_t)b * MOD_BLOCK : MOD_BLOCK;
             if (fseek(f, (long)b * MOD_BLOCK, SEEK_SET) || fread(out + 12, 1, len, f) != len) break;
-            for (;;) {   /* (room_mods_rate: a bucket of a tenth of a second's bytes) */
+            for (; rate;) {   /* (room_mods_rate: a bucket of a tenth of a second's bytes) */
                 uint64_t t = mod_now_ms();
                 tokens += (double)(t - last) * rate / 1000.0;
                 last = t;
@@ -246,7 +246,7 @@ static void serve_thread(void *unused) {
                 if (tokens >= (double)len) break;
                 mod_sleep(2);
             }
-            tokens -= (double)len;
+            if (rate) tokens -= (double)len;
             put32(out + 8, b);
             net.part(&g.to, out, 12 + len);
             mod_lock(&host_lock);

@@ -43,6 +43,7 @@ class ModMenuTests(unittest.TestCase):
         d = tempfile.TemporaryDirectory(prefix='mod-menu-run-')
         self.addCleanup(d.cleanup)
         self.mods = Path(d.name) / 'mods'
+        self.game_dir = None   # (the game's files: self.game)
 
     def mod(self, folder, files, info=None):
         for f in files:
@@ -59,13 +60,18 @@ class ModMenuTests(unittest.TestCase):
     def run_menu(self, script='', **env):
         """The page after script: the grid of fighters, or the tile's page script opened (T<fighter>; K<tile>;)"""
         base = {k: v for k, v in os.environ.items() if not k.startswith('SSBU_')}
+        if self.game_dir:
+            base['TEST_GAME_DIR'] = str(self.game_dir)
         r = subprocess.run([str(self.exe), str(self.mods), script], capture_output=True, text=True, env={**base, **env}, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        out = {'mods': [], 'rows': [], 'sums': {}}
+        out = {'mods': [], 'rows': [], 'sums': {}, 'overlaps': {}}
         for line in r.stdout.splitlines():
             k, _, v = line.partition('=')
             if k == 'mod':
                 out['mods'].append(v)
+            elif k == 'overlap':
+                key, mask, other, shown = v.split(':', 3)
+                out['overlaps'][key] = (int(mask, 16), other, int(shown))
             elif k == 'sum':
                 name, on, off, mark, why = v.split(':', 4)
                 out['sums'][name] = (int(on), int(off), mark, why)
@@ -153,7 +159,10 @@ class ModMenuTests(unittest.TestCase):
     def test_move_and_swap(self):
         self.skin('A Frieren')
         self.skin('B Other', color=6)
-        out = self.page('palutena', 'zrrra')   # c03 -> c06, where B is: B to c03
+        out = self.page('palutena', 'zrrra')   # c03 -> c06, where B is: asked first
+        self.assertEqual(out['dialog'], '4 0')
+        self.assertIn('Disable B Other|Swap: B Other to color 4|Place anyway (both there)|Cancel', out['question'])
+        out = self.page('palutena', 'zrrrada')   # Swap: B to c03
         self.assertEqual(out['mods'], ['A Frieren:E:palutena:c06:0:0:A Frieren', 'B Other:E:palutena:c03:0:0:B Other'])
         self.assertIn('Moved to color 7, B Other to its place', out['note'])
         slots = (self.mods / 'windowsmash.toml').read_text()
@@ -164,7 +173,8 @@ class ModMenuTests(unittest.TestCase):
     def load(self, *off):
         """What the game would load ({path: mod}); off: (key, color, on) to leave out first"""
         args = ['--off', str(self.mods), *map(str, off)] if off else ['--load', str(self.mods)]
-        r = subprocess.run([str(self.exe), *args], capture_output=True, text=True, timeout=30)
+        env = {**os.environ, 'TEST_GAME_DIR': str(self.game_dir)} if self.game_dir else None
+        r = subprocess.run([str(self.exe), *args], capture_output=True, text=True, timeout=30, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         lines = r.stdout.splitlines()
         if off:
@@ -189,53 +199,85 @@ class ModMenuTests(unittest.TestCase):
         self.assertIn('wiifit.c00 = "off"', slots)
         self.assertNotIn('wiifit.c03', slots)
         self.assertEqual(self.run_menu()['mods'][0].split(':')[3], 'c03')   # read back: only c03 is its color
-        out = self.page('wiifit', 'zrra')   # the one left moves: c03 -> c05
+        out = self.page('wiifit', 'zrra')   # the one left moves: c03 -> c05 (no other skin there: no question)
         self.assertEqual(out['mods'][0].split(':')[3], 'c05')
         self.assertIn('fighter/wiifit/model/body/c05/model.numdlb', self.load())
         self.assertIn('sound/bank/fighter_voice/vc_wiifit_c05.nus3audio', self.load())
 
     def test_leave_colors_out_from_the_page(self):
         self.eight_slots()
-        out = self.page('wiifit', 'z')   # (moving: the cursor on its first color)
-        self.assertIn('|11111111'.replace('1', 'M')[1:], out['rows'][0])
-        self.assertIn('|1:0|', out['rows'][0])
-        self.assertIn('X=leave out color 1', out['rows'][-2])
-        out = self.page('wiifit', 'zx')   # color 1 left out
-        self.assertIn('Its color 1 left out', out['note'])
-        self.assertIn('\\24Wii Fit Trainer|xMMMMMMM|1:0|', out['rows'][0])
-        self.assertIn('X=take back color 1', out['rows'][-2])
-        self.assertIn('wiifit.c00 = "off"', (self.mods / 'windowsmash.toml').read_text())
-        out = self.page('wiifit', 'zdx')   # (the cursor on its first color loaded, 2; down: color 3) left out too
-        self.assertIn('|xMxMMMMM|1:2|', out['rows'][0])
+        out = self.page('wiifit')   # (its accordion closed)
+        self.assertTrue(out['rows'][1].startswith(': \\17E!  +W') and out['rows'][1].endswith(' | 8'), out['rows'][1])
+        self.assertEqual(out['acc'], '-1 -')
+        self.assertFalse(any('\\25' in r for r in out['rows']))
+        out = self.page('wiifit', 'r')   # (right: its eight colors under its card)
+        self.assertEqual(out['acc'], '-1 Miku')
+        self.assertTrue(out['rows'][1].startswith(': \\17E!  -W'), out['rows'][1])
+        self.assertTrue(out['rows'][2].startswith(': \\25E   | Color 1 |  | On | arc:ui/replace/chara/chara_2/chara_2_wiifit_00.bntx'), out['rows'][2])
+        self.assertEqual(sum('\\25' in r for r in out['rows']), 8)
+        out = self.page('wiifit', 'rd')   # (down: its first color's row)
+        self.assertEqual((out['acc'], out['selrow']), ('0 Miku', '2'))
+        self.assertIn('|MMMMMMMM|0:0|', out['rows'][0])
+        detail = out['rows'][-2].replace(' | ', '\t')
+        self.assertIn('A=Turn color 1 off\tRT=Move this color\tX=Delete', detail)
+        out = self.page('wiifit', 'rda')   # color 1 off (the first: its shared files stop too)
+        self.assertIn("Its color 1 off - its shared Wii Fit Trainer files (no color) stop loading too", out['note'])
+        self.assertIn('\\24Wii Fit Trainer|xMMMMMMM|0:0|', out['rows'][0])
+        self.assertTrue(out['rows'][2].startswith(': \\25D   | Color 1 | left out | Off'), out['rows'][2])
+        self.assertIn('A=Turn color 1 on', out['rows'][-2])
+        self.assertIn('wiifit.c00 = "off"', self.slots())
+        out = self.page('wiifit', 'rddda')   # (down three times: color 3) off too
+        self.assertEqual(out['note'], 'Its color 3 off - at the next Play')
+        self.assertIn('|xMxMMMMM|0:2|', out['rows'][0])
         self.assertNotIn('fighter/wiifit/model/body/c02/model.numdlb', self.load())
-        out = self.page('wiifit', 'zdx')   # taken back
-        self.assertIn('|xMMMMMMM|1:2|', out['rows'][0])
+        out = self.page('wiifit', 'rddda')   # on again
+        self.assertEqual(out['note'], 'Its color 3 on - at the next Play')
+        self.assertIn('|xMMMMMMM|0:2|', out['rows'][0])
         self.assertIn('fighter/wiifit/model/body/c02/model.numdlb', self.load())
         self.assertIn('-1 of its colors left out', out['rows'][-2])
 
+    def test_a_mod_of_several_colors_says_how_to_open_it(self):
+        self.eight_slots()
+        detail = self.page('wiifit')['rows'][-2]
+        self.assertIn('-8 colors: right shows them, each one on its own row', detail)
+        self.assertIn('RT=Move\t', detail.replace(' | ', '\t'))
+        self.assertNotIn('-8 colors', self.page('wiifit', 'r')['rows'][-2])
+        self.skin('One', color=2)
+        out = self.page('palutena', 'r')   # (one color: no accordion)
+        self.assertEqual(out['acc'], '-1 -')
+        self.assertTrue(out['rows'][1].startswith(': \\17E    P') and out['rows'][1].endswith(' | 0'), out['rows'][1])
+        self.assertIn('RT=Move\t', out['rows'][-2].replace(' | ', '\t'))
+
     def test_keep_one_color_and_move_it(self):
         self.eight_slots()
-        out = self.page('wiifit', 'zx' + 'dx' + 'ddx' + 'dx' + 'dx' + 'dx' + 'dx')   # c00, c01, (skip c02) c03.. no: every one but c02
-        mods = out['mods'][0].split(':')
-        self.assertEqual(mods[3], 'c02')
-        out = self.page('wiifit', 'zrrrrra')   # the one left: c02 -> c07
+        out = self.page('wiifit', 'r' + 'da' + 'da' + 'dda' + 'da' * 4)   # every one but c02
+        self.assertEqual(out['mods'][0].split(':')[3], 'c02')
+        out = self.page('wiifit', 'zrrrrra')   # the pack's card: the one left, c02 -> c07
         self.assertEqual(out['mods'][0].split(':')[3], 'c07')
         got = self.load()
         self.assertIn('fighter/wiifit/model/body/c07/model.numdlb', got)
         self.assertIn('sound/bank/fighter_voice/vc_wiifit_c07.nus3audio', got)
         self.assertEqual(sum(p.startswith('fighter/wiifit/model/') for p in got), 1)
-        out = self.page('wiifit', 'zx')   # (the cursor on the one it keeps: not left out)
-        self.assertIn('its only color left', out['note'])
+        out = self.page('wiifit', 'r' + 'd' * 7)   # (its rows in load order: the ones off at their own, c02 at 8)
+        self.assertTrue(out['rows'][8].startswith(': \\25E   | Color 3 | in slot 8 | On'), out['rows'][8])
+        self.assertEqual(out['acc'], '2 Miku')
+        out = self.page('wiifit', 'r' + 'd' * 7 + 'a')   # (the one it keeps: not off)
+        self.assertIn('its only color on', out['note'])
+        self.assertTrue(out['rows'][8].startswith(': \\25E   | Color 3'), out['rows'][8])
 
     def test_a_click_on_the_action_leaves_it_out(self):
         self.eight_slots()
-        out = self.page('wiifit', 'zA2;')
-        self.assertIn('wiifit.c00 = "off"', (self.mods / 'windowsmash.toml').read_text())
+        out = self.page('wiifit', 'rdA0;')   # (a row's actions: On/Off, Move this color, Delete)
+        self.assertIn('wiifit.c00 = "off"', self.slots())
+        out = self.page('wiifit', 'rddA1;')
+        self.assertEqual((out['moving'], out['slot']), ('2 0', '1 1'))
+        out = self.page('wiifit', 'rddA2;')
+        self.assertEqual(out['dialog'], '1 0')
 
     def test_one_color_mod_shows_no_choice(self):
         self.skin('Only', color=2)
         out = self.page('palutena', 'z')
-        self.assertNotIn('leave out', out['rows'][-2])
+        self.assertNotIn('color', out['rows'][-2].split(' | ')[-1])
         self.assertNotIn('|1:', out['rows'][0])
 
     def test_a_colors_sound_comes_from_one_mod(self):
@@ -254,8 +296,11 @@ class ModMenuTests(unittest.TestCase):
     def test_colors_off_have_no_conflicts_and_come_back(self):
         self.eight_slots('A Miku')
         self.skin('B Wii', fighter='wiifit', color=3)
-        self.assertEqual(self.run_menu()['mods'][1].split(':')[4], '1')   # B's c03 is A's too
+        out = self.run_menu()   # B's c03 is A's too: an overlap, not a conflict
+        self.assertEqual([m.split(':')[4] for m in out['mods']], ['0', '0'])
+        self.assertEqual(out['overlaps'], {'A Miku': (0x08, 'B Wii', 1), 'B Wii': (0x08, 'A Miku', 0)})
         self.load('A Miku', 3, 1)
+        self.assertEqual(self.run_menu()['overlaps'], {})
         mods = self.run_menu()['mods']
         self.assertEqual([m.split(':')[4] for m in mods], ['0', '0'])
         self.assertEqual(self.load()['fighter/wiifit/model/body/c03/model.numdlb'], 'B Wii')
@@ -463,9 +508,11 @@ class ModMenuTests(unittest.TestCase):
         self.skin('B', color=5)
         self.assertEqual([m.split(':')[4] for m in self.run_menu()['mods']], ['0', '0'])
         (self.mods / 'windowsmash.toml').write_text('[mod."B"]\npalutena.c05 = "c03"\n')
-        out = self.page('palutena')
-        self.assertEqual([m.split(':')[4] for m in out['mods']], ['2', '2'])
-        self.assertIn('2 files also in B', out['rows'][-2])
+        out = self.page('palutena')   # (both in c03: the overlap's mark, not files also in B)
+        self.assertEqual([m.split(':')[4] for m in out['mods']], ['0', '0'])
+        self.assertEqual(out['overlaps'], {'A': (0x08, 'B', 1), 'B': (0x08, 'A', 0)})
+        self.assertIn('oColor 4 shared with B: the game shows A', out['rows'][-2])
+        self.assertNotIn('files also in', out['rows'][-2])
 
     def test_mods_off(self):
         self.skin('Skin')
@@ -558,7 +605,7 @@ class ModMenuTests(unittest.TestCase):
         self.mod('Inkling and common', ['fighter/inkling/model/body/c06/a', 'fighter/common/param/x.prc'])   # (common: no one's)
         sums = self.run_menu()['sums']
         self.assertEqual(sums['Inkling'][:2], (1, 0))
-        self.assertEqual(sums['Fox'][:3], (2, 1, 'x'))
+        self.assertEqual(sums['Fox'][:3], (2, 1, 'o'))
         self.assertIn('Fox A and Fox B are both in color 4', sums['Fox'][3])
         self.assertEqual(sums['Mario'][:3], (1, 0, '!'))
         self.assertIn('changes more than looks', sums['Mario'][3])
@@ -567,7 +614,7 @@ class ModMenuTests(unittest.TestCase):
         self.assertEqual(sums['Other'][:3], (1, 0, '-'))
         self.assertNotIn('Luigi', sums)
         row = self.run_menu()['rows'][0]
-        self.assertIn('Ax2,fox,Fox', row)
+        self.assertIn('Ao2,fox,Fox', row)
         self.assertIn('A!1,mario,Mario', row)
         self.assertIn('D 0,link,Link', row)
         self.assertIn('N 0,donkey,Donkey Kong', row)
@@ -696,14 +743,14 @@ class ModMenuTests(unittest.TestCase):
         self.assertEqual(len(icons), 8)
         self.assertTrue(icons[3].startswith('file:') and icons[3].endswith('/Frieren/ui/replace/chara/chara_2/chara_2_palutena_03.bntx'), icons[3])
         self.assertEqual(icons[5], '')   # (Model only brings no icon: the game's)
-        card = out['rows'][1]
+        card = out['rows'][1].rsplit(' | ', 1)[0]   # (then its colors in an accordion: none)
         self.assertTrue(card.endswith('/Frieren/ui/replace/chara/chara_2/chara_2_palutena_03.bntx'), card)
         orig, mine, note, caption = out['rows'][-2].split(' | ')[7].split('|')   # (the preview: the detail's field 7)
         self.assertEqual(orig, 'arc:ui/replace/chara/chara_3/chara_3_palutena_03.bntx')
         self.assertTrue(mine.endswith('/Frieren/ui/replace/chara/chara_3/chara_3_palutena_03.bntx'))
         self.assertEqual((note, caption), ('', 'Palutena - color 4'))
         out = self.run_menu('Tpalutena;d')   # (Model only: the game's icon, no portrait of its own)
-        self.assertTrue(out['rows'][2].endswith('arc:ui/replace/chara/chara_2/chara_2_palutena_05.bntx'), out['rows'][2])
+        self.assertTrue(out['rows'][2].endswith('arc:ui/replace/chara/chara_2/chara_2_palutena_05.bntx | 0'), out['rows'][2])
         orig, mine, note, caption = out['rows'][-2].split(' | ')[7].split('|')
         self.assertEqual((mine, note), ('', 'No portrait'))
         self.skin('Pyra', fighter='eflame', color=1)   # (the menus' names: Pyra's eflame_first, a Pokemon's the Trainer's)
@@ -718,14 +765,15 @@ class ModMenuTests(unittest.TestCase):
         self.assertTrue(mine.startswith('file:') and mine.endswith('/Model and picture/Preview.PNG'), mine)
         self.assertEqual((note, caption), ('', 'Mario - color 3'))
 
-    def test_preview_goes_through_the_colors(self):
+    def test_preview_follows_the_row(self):
         self.mod('All of them', [f'fighter/mario/model/body/c{c:02d}/model.numdlb' for c in range(8)])
         caption = lambda out: out['rows'][-2].split(' | ')[7].split('|')[3]
-        self.assertEqual(caption(self.run_menu('Tmario;')), 'Mario - color 1 (1/8)')
-        self.assertEqual(caption(self.run_menu('Tmario;rr')), 'Mario - color 3 (3/8)')
-        self.assertEqual(caption(self.run_menu('Tmario;' + 'r' * 12)), 'Mario - color 8 (8/8)')
-        self.assertEqual(caption(self.run_menu('Tmario;rrl')), 'Mario - color 2 (2/8)')
-        self.assertEqual(caption(self.run_menu('Tmario;rrbTmario;')), 'Mario - color 1 (1/8)')   # (another time: from the first)
+        self.assertEqual(caption(self.run_menu('Tmario;')), 'Mario - color 1')
+        self.assertEqual(caption(self.run_menu('Tmario;rr')), 'Mario - color 1')   # (left/right: no more preview of its colors)
+        self.assertEqual(caption(self.run_menu('Tmario;rddd')), 'Mario - color 3')   # (its row's color)
+        self.assertEqual(caption(self.run_menu('Tmario;r' + 'd' * 8)), 'Mario - color 8')
+        self.assertEqual(caption(self.run_menu('Tmario;rdddzr')), 'Mario - color 4')   # (moved alone: where it goes)
+        self.assertEqual(caption(self.run_menu('Tmario;rdddbTmario;')), 'Mario - color 1')   # (another time: closed, its card)
 
     def test_gameplay_warning(self):
         self.mod('Params', ['fighter/mario/param/vl.prc'])
@@ -757,6 +805,430 @@ class ModMenuTests(unittest.TestCase):
         self.assertEqual(out['mods'][0].split(':')[3], 'c06')
         out = self.run_menu('Tmario;A0;')   # (no mods on the page: the action is Open the mods folder)
         self.assertEqual(out['folder'], '1')
+
+    # ---- a skin over another, one color moved alone, the placement's question (mod-slot-overlap-and-split) ----
+    def pack(self, folder='Mario Pack', colors=(1, 2, 5), extra=()):
+        self.mod(folder, [f'fighter/mario/model/body/c{c:02d}/model.numdlb' for c in colors] + list(extra))
+
+    def slots(self):
+        f = self.mods / 'windowsmash.toml'
+        return f.read_text() if f.exists() else ''
+
+    def test_overlap_marks_cards_grid_detail_and_colors(self):
+        self.pack()
+        self.skin('Mario Rojo', fighter='mario', color=2)
+        out = self.page('mario')
+        self.assertEqual(out['overlaps'], {'Mario Pack': (0x04, 'Mario Rojo', 1), 'Mario Rojo': (0x04, 'Mario Pack', 0)})
+        self.assertTrue(out['rows'][1].startswith(': \\17E o +M'), out['rows'][1])   # (no warning, the overlap's mark, an accordion)
+        self.assertTrue(out['rows'][2].startswith(': \\17E o  M'), out['rows'][2])
+        self.assertIn('Mario|.MW..M..|0', out['rows'][0])
+        self.assertIn('oColor 3 shared with Mario Rojo: the game shows Mario Pack', out['rows'][-2])
+        self.assertEqual(out['sums']['Mario'][2], 'o')
+        self.assertIn('Mario Pack and Mario Rojo are both in color 3', out['sums']['Mario'][3])
+        self.assertIn('oColor 3 shared with Mario Pack: the game shows Mario Pack', self.page('mario', 'd')['rows'][-2])
+        rows = self.page('mario', 'r')['rows']   # (its rows: the overlap's mark on color 3's)
+        self.assertTrue(rows[2].startswith(': \\25E   | Color 2'), rows[2])
+        self.assertTrue(rows[3].startswith(': \\25Eo  | Color 3'), rows[3])
+
+    def test_no_overlap_disabled_or_left_out(self):
+        self.pack()
+        self.skin('.Mario Rojo', fighter='mario', color=2)
+        out = self.page('mario')
+        self.assertEqual(out['overlaps'], {})
+        self.assertTrue(out['rows'][1].startswith(': \\17E   +M'), out['rows'][1])
+        (self.mods / '.Mario Rojo').rename(self.mods / 'Mario Rojo')
+        (self.mods / 'windowsmash.toml').write_text('[mod."Mario Pack"]\nmario.c02 = "off"\n')
+        self.assertEqual(self.page('mario')['overlaps'], {})
+
+    def test_overlap_with_a_warning_and_another_file(self):
+        self.pack(extra=['fighter/mario/param/vl.prc'])   # (more than looks: the warning too)
+        self.mod('Mario Rojo', ['fighter/mario/model/body/c02/model.numdlb', 'fighter/mario/param/vl.prc'])
+        out = self.page('mario')
+        self.assertTrue(out['rows'][1].startswith(': \\17E!o +M'), out['rows'][1])
+        self.assertEqual([m.split(':')[4] for m in out['mods']], ['1', '1'])   # (vl.prc: the one file not of the overlap)
+        self.assertIn('!1 file also in Mario Rojo', out['rows'][-2])
+
+    def test_move_one_color_to_a_free_one(self):
+        self.pack()
+        out = self.page('mario', 'rddz')   # its c02's row (color 3), then moved alone
+        self.assertEqual((out['moving'], out['slot']), ('2 0', '2 2'))
+        self.assertIn('A=place color 3 here\tB=cancel', out['rows'][-2].replace(' | ', '\t'))
+        self.assertTrue(out['rows'][3].startswith(': \\25E > | Color 3'), out['rows'][3])
+        out = self.page('mario', 'rddz' + 'rrrrr')
+        self.assertEqual(out['slot'], '2 7')
+        self.assertIn('Mario|.M...M.M|2:7|', out['rows'][0])
+        self.assertTrue(out['rows'][3].startswith(': \\25E > | Color 3 | in slot 8'), out['rows'][3])
+        out = self.page('mario', 'rddz' + 'rrrrr' + 'a')
+        self.assertEqual((out['dialog'], out['moving'], out['slot'].split()[0]), ('0 0', '0 0', '-1'))   # (out of moving)
+        self.assertEqual(out['mods'][0].split(':')[3], 'c01,c07,c05')
+        self.assertIn('mario.c02 = "c07"', self.slots())
+        self.assertNotIn('mario.c01', self.slots())
+        self.assertIn('Its color 3 moved to color 8', out['note'])
+        self.assertIn('fighter/mario/model/body/c07/model.numdlb', self.load())
+        self.assertEqual((out['acc'], out['selrow']), ('2 Mario Pack', '4'))   # (its row, last now: loaded in color 8)
+        self.assertTrue(out['rows'][4].startswith(': \\25E   | Color 3 | in slot 8 | On'), out['rows'][4])
+
+    def test_move_one_color_onto_another_of_its_own_swaps(self):
+        self.pack()
+        out = self.page('mario', 'rddz' + 'rrr' + 'a')   # its c02 to c05, its own: the two swap
+        self.assertEqual(out['dialog'], '0 0')
+        self.assertEqual(out['mods'][0].split(':')[3], 'c01,c05,c02')
+        self.assertIn('mario.c02 = "c05"', self.slots())
+        self.assertIn('mario.c05 = "c02"', self.slots())
+
+    def test_move_one_color_back_and_limits(self):
+        self.pack()
+        out = self.page('mario', 'rddz' + 'rr' + 'b')   # undone: out of moving, on its row
+        self.assertEqual((out['moving'], out['mods'][0].split(':')[3]), ('0 0', 'c01,c02,c05'))
+        self.assertEqual((out['acc'], out['selrow']), ('2 Mario Pack', '3'))
+        self.assertEqual(self.slots(), '')
+        out = self.page('mario', 'zdx' + 'ux')   # (moving the pack: up/down and X do nothing)
+        self.assertEqual((out['moving'], out['dialog'], out['acc']), ('1 0', '0 0', '-1 -'))
+        self.assertEqual(self.slots(), '')
+        self.page('mario', 'rdda')   # (a color off does not move)
+        out = self.page('mario', 'rddz')
+        self.assertEqual(out['moving'], '0 0')
+        self.assertEqual(out['note'], '!Its color 3 is off: turn it on first to move it')
+        self.mod('Inks', [f'fighter/inkling/model/body/c{c:02d}/model.numdlb' for c in (0, 2)])
+        out = self.page('inkling', 'rddz' + 'r', TEST_BODY_PARITY='1')   # (its c02 alone: c03 is the other body)
+        self.assertEqual(out['slot'], '2 4')
+
+    def test_a_click_on_a_color_moves_the_one_chosen(self):
+        self.pack()
+        out = self.page('mario', 'rddP7;')   # (its row selected: that color alone)
+        self.assertEqual((out['moving'], out['slot']), ('2 0', '2 7'))
+        out = self.page('mario', 'rddP7;A0;')
+        self.assertEqual(out['mods'][0].split(':')[3], 'c01,c07,c05')
+        self.assertEqual(out['acc'], '2 Mario Pack')
+
+    # ---- the accordion (mod-slot-accordion) ----
+    def test_accordions_closed_at_first(self):
+        self.pack()
+        self.skin('Mario Rojo', fighter='mario', color=3)
+        out = self.page('mario')
+        self.assertTrue(out['rows'][1].startswith(': \\17E   +M') and out['rows'][1].endswith(' | 3'), out['rows'][1])
+        self.assertTrue(out['rows'][2].startswith(': \\17E    M') and out['rows'][2].endswith(' | 0'), out['rows'][2])
+        self.assertFalse(any('\\25' in r for r in out['rows']))
+        self.assertEqual(self.page('mario', 'dr')['acc'], '-1 -')   # (one color: right does nothing)
+
+    def test_open_and_go_through_its_colors(self):
+        self.pack()
+        out = self.page('mario', 'rd')
+        self.assertEqual([r.split(' | ')[1:4] for r in out['rows'][2:5]],
+                         [['Color 2', '', 'On'], ['Color 3', '', 'On'], ['Color 6', '', 'On']])
+        self.assertEqual((out['acc'], out['selrow']), ('1 Mario Pack', '2'))
+        self.assertEqual(out['rows'][-2].split(' | ')[7].split('|')[3], 'Mario - color 2')
+        out = self.page('mario', 'rdddd')   # (past its last color: the button)
+        self.assertEqual(out['sel'], '(button)')
+        out = self.page('mario', 'rdddl')   # (left on a row: closed, its card selected)
+        self.assertEqual((out['acc'], out['selrow'], out['sel']), ('-1 -', '1', 'Mario Pack'))
+        out = self.page('mario', 'rdu')
+        self.assertEqual((out['acc'], out['selrow']), ('-1 Mario Pack', '1'))
+
+    def test_only_one_open(self):
+        self.pack()
+        self.pack('Mario Z', colors=(0, 7))
+        out = self.page('mario', 'r' + 'dddd' + 'r')   # (Mario Z's card, under the pack's three rows)
+        self.assertEqual((out['sel'], out['acc']), ('Mario Z', '-1 Mario Z'))
+        self.assertEqual(sum('\\25' in r for r in out['rows']), 2)
+        self.assertTrue(out['rows'][1].startswith(': \\17E   +M'), out['rows'][1])
+
+    def test_off_notes_with_and_without_shared_files(self):
+        self.pack()
+        self.assertEqual(self.page('mario', 'rda')['note'], 'Its color 2 off - at the next Play')
+        (self.mods / 'windowsmash.toml').unlink()
+        self.pack('Mario Pack', extra=['fighter/mario/param/vl.prc'])
+        self.assertIn("its shared Mario files (no color) stop loading too, in all its colors", self.page('mario', 'rda')['note'])
+        out = self.page('mario', 'rdda' + 'da')   # (the last one on: not off)
+        self.assertIn('its only color on: disable the mod instead', out['note'])
+        self.assertTrue(out['rows'][4].startswith(': \\25E   | Color 6'), out['rows'][4])
+
+    def test_clicks_on_rows_and_the_pack(self):
+        self.pack()
+        out = self.page('mario', 'k1,0;')   # (its card, selected already: opened)
+        self.assertEqual(out['acc'], '-1 Mario Pack')
+        self.assertEqual(self.page('mario', 'k1,0;k1,0;')['acc'], '-1 -')   # (again: closed)
+        out = self.page('mario', 'rk3,0;')   # (a row: selected)
+        self.assertEqual((out['acc'], out['selrow']), ('2 Mario Pack', '3'))
+        out = self.page('mario', 'rk3,0;k3,1;')   # (its tag: off)
+        self.assertIn('mario.c02 = "off"', self.slots())
+        self.assertIn('Its color 3 off', out['note'])
+        out = self.page('mario', 'k1,1;')   # (the card's tag: the mod disabled, as before)
+        self.assertTrue((self.mods / '.Mario Pack').is_dir())
+
+    def test_placing_on_a_pack_asks(self):
+        self.pack(extra=['fighter/mario/param/vl.prc'])
+        self.skin('Mario Rojo', fighter='mario', color=3)
+        out = self.page('mario', 'dzl')   # Rojo to c02, Pack's
+        self.assertIn('oMario Pack loads in color 3: placing it here asks what to do with it', out['rows'][-2])
+        out = self.page('mario', 'dzla')
+        self.assertEqual(out['dialog'], '4 0')
+        q = out['question']
+        self.assertTrue(q.startswith('\\01Color 3 is taken | Mario Pack already loads in color 3, where you are placing Mario Rojo.'), q)
+        self.assertIn("Leaving a color out also stops Mario Pack's shared Mario files (no color) from loading", q)
+        self.assertIn("| Leave out Mario Pack's color 3|Swap: Mario Pack to color 4|Place anyway (both there)|Cancel", q)
+
+    def test_placing_leaves_the_others_color_out(self):
+        self.pack()
+        self.skin('Mario Rojo', fighter='mario', color=3)
+        out = self.page('mario', 'dzla' + 'a')
+        self.assertEqual((out['dialog'], out['moving']), ('0 0', '0 0'))
+        self.assertIn('[mod."Mario Pack"]\nmario.c02 = "off"', self.slots())
+        self.assertIn('[mod."Mario Rojo"]\nmario.c03 = "c02"', self.slots())
+        self.assertEqual(out['overlaps'], {})
+        self.assertIn("Moved to color 3, Mario Pack's color 3 left out", out['note'])
+
+    def test_placing_swaps_anyway_or_cancels(self):
+        self.pack()
+        self.skin('Mario Rojo', fighter='mario', color=3)
+        out = self.page('mario', 'dzla' + 'da')   # Swap: Pack's c02 to c03
+        self.assertIn('[mod."Mario Pack"]\nmario.c02 = "c03"', self.slots())
+        self.assertEqual(out['overlaps'], {})
+        (self.mods / 'windowsmash.toml').unlink()
+        out = self.page('mario', 'dzla' + 'dda')   # Place anyway
+        self.assertEqual(set(out['overlaps']), {'Mario Pack', 'Mario Rojo'})
+        self.assertNotIn('Mario Pack', self.slots())
+        (self.mods / 'windowsmash.toml').unlink()
+        for script in ('dzla' + 'ddda', 'dzla' + 'b'):   # Cancel: nothing written, still moving there
+            out = self.page('mario', script)
+            self.assertEqual((out['dialog'], out['moving'], self.slots()), ('0 0', '1 -1', ''))
+            self.assertEqual(out['note'], 'Not moved')
+
+    def test_placing_on_a_single_color_offers_disable(self):
+        self.skin('A Frieren')
+        self.skin('B Other', color=6)
+        self.page('palutena', 'zrrra' + 'a')
+        self.assertTrue((self.mods / '.B Other').is_dir())
+        self.assertIn('palutena.c03 = "c06"', self.slots())
+
+    def test_placing_over_several_asks_each_and_cancel_keeps_the_first(self):
+        self.pack()
+        self.skin('Mario Rojo', fighter='mario', color=3)
+        self.skin('Mario Verde', fighter='mario', color=6)
+        out = self.page('mario', 'zra')   # the pack to c02, c03, c06: Rojo first
+        self.assertIn('Mario Rojo already loads in color 4', out['question'])
+        out = self.page('mario', 'zra' + 'a' + 'b')   # Rojo disabled (its only color); then Verde's question: cancelled
+        self.assertTrue((self.mods / '.Mario Rojo').is_dir())
+        self.assertNotIn('Mario Pack', self.slots())
+        self.assertEqual(out['note'], 'Not moved - what was chosen for the others stays')
+        out = self.page('mario', 'zra')   # (Rojo off now: Verde is the one asked about)
+        self.assertIn('Mario Verde already loads in color 7', out['question'])
+
+    # ---- the colors row's transitions (mod-slot-overlap-and-split D9) ----
+    @staticmethod
+    def anim(row):
+        """The colors row's transitions: (ghost mask, {target: (x, lift, dim, flash)}), None when there are none"""
+        if '|~' not in row:
+            return None
+        ghost, *boxes = row.split('|~', 1)[1].split()
+        got = {}
+        for b in boxes:
+            t, x, lift, dim, flash = b.split(',')
+            got[int(t)] = (float(x), float(lift), float(dim), float(flash))
+        return int(ghost, 16), got
+
+    def test_moving_a_color_lifts_it_and_dims_the_others(self):
+        self.pack()
+        self.assertIsNone(self.anim(self.page('mario', 'rdd')['rows'][0]))   # (nothing moves yet)
+        ghost, boxes = self.anim(self.page('mario', 'rddz' + 't60;')['rows'][0])
+        self.assertEqual((ghost, boxes[2][1], boxes[1][2]), (0, 0.5, 0.5))   # (half way up)
+        ghost, boxes = self.anim(self.page('mario', 'rddz' + 't120;')['rows'][0])
+        self.assertEqual(boxes, {1: (1, 0, 1, 0), 2: (2, 1, 0, 0), 5: (5, 0, 1, 0)})
+        self.assertIsNone(self.anim(self.page('mario', 'rddz' + 't120;' + 'b' + 't120;')['rows'][0]))   # (out of moving: down)
+
+    def test_a_box_slides_without_jumping(self):
+        self.pack()
+        _, boxes = self.anim(self.page('mario', 'rddz' + 't120;' + 'r')['rows'][0])
+        self.assertEqual(boxes[3][0], 2)   # (it starts where it was seen)
+        ghost, boxes = self.anim(self.page('mario', 'rddz' + 't120;' + 'r' + 't60;')['rows'][0])
+        self.assertTrue(2.5 < boxes[3][0] < 3, boxes)   # (ease-out: past half way at half the time)
+        self.assertEqual(ghost, 0x04)   # (where it loads now: its outline)
+        half = boxes[3][0]
+        _, boxes = self.anim(self.page('mario', 'rddz' + 't120;' + 'r' + 't60;' + 'r')['rows'][0])
+        self.assertEqual(boxes[4][0], half)   # (another press: on from there, no jump)
+        _, boxes = self.anim(self.page('mario', 'rddz' + 't120;' + 'r' + 't60;' + 'r' + 't120;')['rows'][0])
+        self.assertEqual(boxes[4][0], 4)
+
+    def test_fast_presses_end_at_the_last_one(self):
+        self.pack()
+        _, boxes = self.anim(self.page('mario', 'rddz' + 't120;' + 'rrr' + 't120;')['rows'][0])
+        self.assertEqual((boxes[5][0], boxes[2][0]), (5, 2))   # (onto its own c05: that one slides to 3)
+
+    def test_all_of_them_slide_together(self):
+        self.pack()
+        ghost, boxes = self.anim(self.page('mario', 'zr')['rows'][0])
+        self.assertEqual(sorted((t, b[0]) for t, b in boxes.items()), [(2, 1), (3, 2), (6, 5)])
+        self.assertEqual(ghost, 0x22)   # (colors 2 and 6 left: their outline)
+        _, boxes = self.anim(self.page('mario', 'zr' + 't120;')['rows'][0])
+        self.assertEqual(sorted((t, b[0]) for t, b in boxes.items()), [(2, 2), (3, 3), (6, 6)])
+
+    def test_it_lands_with_a_flash_and_cancel_does_not(self):
+        self.pack()
+        slots = self.mods / 'windowsmash.toml'
+
+        def placed(then=''):   # (from where it was each time: the move written by the last one undone)
+            out = self.page('mario', 'rddz' + 'rrrrr' + 't120;' + 'a' + then)
+            slots.unlink()
+            return self.anim(out['rows'][0])
+        _, boxes = placed()
+        self.assertEqual((boxes[7][3], boxes[1][3]), (1, 0))   # (the color placed flashes)
+        self.assertEqual(placed('t125;')[1][7][3], 0.5)
+        self.assertIsNone(placed('t250;'))
+        self.skin('Mario Rojo', fighter='mario', color=3)
+        out = self.page('mario', 'dzl' + 't120;' + 'a' + 'b')   # (the question, cancelled)
+        _, boxes = self.anim(out['rows'][0])
+        self.assertEqual([b[3] for b in boxes.values()], [0])
+
+    # ---- each color whole (mod-self-contained-colors) ----
+    def game(self, files):
+        """The game's files (mod_game_file_hook): {path: bytes}"""
+        self.game_dir = self.mods.parent / 'game'
+        for p, b in files.items():
+            f = self.game_dir / p
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b)
+
+    def ui_game(self, fighter, kinds=(0, 1, 2, 3, 4, 6), colors=range(8), only_00=(7,)):
+        """The game's portraits and icons: kinds per color, only_00 only in _00 (chara_7)"""
+        files = {f'ui/replace/chara/chara_{k}/chara_{k}_{fighter}_{c:02d}.bntx': b'u' for k in kinds for c in colors}
+        files.update({f'ui/replace/chara/chara_{k}/chara_{k}_{fighter}_00.bntx': b'u' for k in only_00})
+        return files
+
+    def plans(self):
+        d = self.mods.parent / 'cache' / 'mods' / 'colors'
+        return {p.parent.name: p.read_text() for p in d.glob('*/plan.txt')} if d.is_dir() else {}
+
+    def primo(self):
+        self.mod('el primo', [f'fighter/gaogaen/model/{part}/c00/{part}.numdlb' for part in ('championbelt', 'rope')] +
+                 [f'fighter/gaogaen/model/body/c{c:02d}/model.numdlb' for c in (5, 6)] +
+                 [f'ui/replace/chara/chara_3/chara_3_gaogaen_{c:02d}.bntx' for c in (5, 6)])
+
+    def test_occupied_colors_and_their_dependencies(self):
+        self.game(self.ui_game('gaogaen') | self.ui_game('ganon'))
+        self.primo()   # accessories in c00: not a color of its
+        self.mod('BigSmoke', ['boss/ganonboss/model/body/c00/model.numdlb'] + [f'fighter/ganon/model/body/c{c:02d}/model.numdlb' for c in (2, 3)])
+        self.mod('Robotnik', ['ui/replace/chara/chara_7/chara_7_ganon_00.bntx', 'fighter/ganon/model/body/c06/model.numdlb',
+                              'ui/replace/chara/chara_3/chara_3_ganon_06.bntx'])
+        self.mod('Voice only', ['sound/bank/fighter_voice/vc_mario_c03.nus3audio', 'sound/bank/fighter_voice/vc_mario_c03.nus3bank'])
+        self.mod('Zangief', [f'fighter/gaogaen/model/body/c{c:02d}/model.numdlb' for c in range(8)])
+        colors = {m.split(':')[0]: m.split(':')[3] for m in self.run_menu()['mods']}
+        self.assertEqual(colors, {'BigSmoke': 'c02,c03', 'Robotnik': 'c06', 'Voice only': 'c03', 'el primo': 'c05,c06',
+                                  'Zangief': ','.join(f'c{c:02d}' for c in range(8))})
+        self.skin('A Rojo', fighter='gaogaen', color=0)   # (color 1: the primo's accessories are not a skin there)
+        out = self.page('gaogaen', 'dr')
+        self.assertEqual(out['overlaps']['el primo'][0], 0x60)   # (Zangief's colors 6 and 7: not A Rojo's 1)
+        self.assertEqual(out['overlaps']['A Rojo'], (0x01, 'Zangief', 1))
+        self.assertEqual(sum('\\25' in r for r in out['rows']), 2)   # (its two skins in its accordion)
+        self.game_dir = None   # (without the game: every portrait a color's, as before)
+        colors = {m.split(':')[0]: m.split(':')[3] for m in self.run_menu()['mods']}
+        self.assertEqual(colors['Robotnik'], 'c00,c06')
+
+    def test_a_setting_of_a_color_with_no_skin_is_ignored(self):
+        self.game(self.ui_game('gaogaen'))
+        self.primo()
+        (self.mods / 'windowsmash.toml').write_text('[mod."el primo"]\ngaogaen.c00 = "off"\n')
+        got = self.load()
+        self.assertIn('fighter/gaogaen/model/championbelt/c05/championbelt.numdlb', got)   # (not "off": its accessories still go)
+
+    def zangief(self):
+        """A pack whose c00 is whole and the other colors bring what changes (a model.numdlb)"""
+        body = 'fighter/mario/model/body/c{:02d}/'
+        vc = 'sound/bank/fighter_voice/vc_mario_c{:02d}.'
+        self.mod('Zangief', [body.format(0) + f for f in ('model.numdlb', 'model.numshb', 'model.numatb', 'alp_x_col.nutexb')] +
+                 [vc.format(0) + 'nus3audio', vc.format(0) + 'nus3bank'] + [body.format(c) + 'model.numdlb' for c in (1, 2)])
+        game = {}
+        for c in range(8):
+            game[body.format(c) + 'model.numshb'] = b'mesh'       # (shared by every color)
+            game[body.format(c) + 'model.numatb'] = b'materials'
+            game[body.format(c) + 'alp_x_col.nutexb'] = b'tex%d' % c   # (each color's own)
+            game[vc.format(c) + 'nus3audio'] = b'voice'
+            game[vc.format(c) + 'nus3bank'] = b'bank' if c != 2 else b'bank2'   # (color 3's bank its own: neither half)
+        self.game(game)
+
+    def test_each_color_gets_what_the_game_shares(self):
+        self.zangief()
+        got = self.load()
+        for c in (1, 2):
+            self.assertEqual(got.get(f'fighter/mario/model/body/c{c:02d}/model.numshb'), 'Zangief')
+            self.assertEqual(got.get(f'fighter/mario/model/body/c{c:02d}/model.numatb'), 'Zangief')
+            self.assertNotIn(f'fighter/mario/model/body/c{c:02d}/alp_x_col.nutexb', got)   # (the game's differs there)
+        self.assertIn('sound/bank/fighter_voice/vc_mario_c01.nus3audio', got)
+        self.assertIn('sound/bank/fighter_voice/vc_mario_c01.nus3bank', got)
+        self.assertNotIn('sound/bank/fighter_voice/vc_mario_c02.nus3audio', got)   # (a half alone: not given)
+        self.assertNotIn('sound/bank/fighter_voice/vc_mario_c02.nus3bank', got)
+        plan, = self.plans().values()
+        self.assertIn('# reference c00', plan)
+        self.assertIn('c01\tfighter/mario/model/body/c01/model.numshb\tfighter/mario/model/body/c00/model.numshb\tshared', plan)
+
+    def test_turning_off_or_moving_a_color_keeps_what_it_got(self):
+        self.zangief()
+        before = sorted((p, p.stat().st_mtime_ns) for p in (self.mods / 'Zangief').rglob('*'))
+        got = self.load('Zangief', 0, 1)   # (its reference off)
+        self.assertNotIn('fighter/mario/model/body/c00/model.numshb', got)
+        self.assertEqual(got.get('fighter/mario/model/body/c01/model.numshb'), 'Zangief')
+        (self.mods / 'windowsmash.toml').write_text('[mod."Zangief"]\nmario.c00 = "off"\nmario.c01 = "c05"\n')
+        got = self.load()
+        self.assertIn('fighter/mario/model/body/c05/model.numshb', got)   # (moved with its color)
+        self.assertNotIn('fighter/mario/model/body/c01/model.numshb', got)
+        self.assertEqual(sorted((p, p.stat().st_mtime_ns) for p in (self.mods / 'Zangief').rglob('*')), before)   # (the mod untouched)
+
+    def test_dependencies_go_with_the_skins(self):
+        self.game(self.ui_game('gaogaen') | self.ui_game('ganon'))
+        self.primo()
+        self.mod('BigSmoke', ['boss/ganonboss/model/body/c00/model.numdlb'] + [f'fighter/ganon/model/body/c{c:02d}/model.numdlb' for c in (2, 3)])
+        got = self.load()
+        for c in (5, 6):
+            self.assertIn(f'fighter/gaogaen/model/championbelt/c{c:02d}/championbelt.numdlb', got)
+        self.assertNotIn('fighter/gaogaen/model/championbelt/c00/championbelt.numdlb', got)
+        self.assertIn('boss/ganonboss/model/body/c02/model.numdlb', got)
+        self.assertIn('boss/ganonboss/model/body/c03/model.numdlb', got)
+        self.assertNotIn('boss/ganonboss/model/body/c00/model.numdlb', got)
+        (self.mods / 'windowsmash.toml').write_text('[mod."el primo"]\ngaogaen.c05 = "c07"\n')
+        got = self.load()
+        self.assertIn('fighter/gaogaen/model/championbelt/c07/championbelt.numdlb', got)
+        self.assertNotIn('fighter/gaogaen/model/championbelt/c05/championbelt.numdlb', got)
+
+    def test_portraits_only_in_00_stay_there(self):
+        self.game(self.ui_game('ganon'))
+        self.mod('Robotnik', ['ui/replace/chara/chara_7/chara_7_ganon_00.bntx', 'fighter/ganon/model/body/c06/model.numdlb'])
+        got = self.load()
+        self.assertIn('ui/replace/chara/chara_7/chara_7_ganon_00.bntx', got)
+        self.assertNotIn('ui/replace/chara/chara_7/chara_7_ganon_06.bntx', got)
+
+    def test_plans_of_mods_gone_are_removed(self):
+        self.zangief()
+        self.load()
+        self.assertEqual(len(self.plans()), 1)
+        (self.mods / 'Zangief' / 'fighter/mario/model/body/c02/model.numdlb').write_bytes(b'changed!')   # (another hash: made again)
+        self.load()
+        self.assertEqual(len(self.plans()), 1)
+        import shutil
+        self.skin('Another')   # (a folder with mods: read, so what is not any mod's goes)
+        shutil.rmtree(self.mods / 'Zangief')
+        self.load()
+        self.assertEqual(self.plans(), {})
+
+    def test_the_detail_says_what_its_colors_get(self):
+        self.zangief()
+        out = self.page('mario')
+        self.assertIn('-Each color loads whole: 4 files of its color 1 go with its other colors', out['rows'][-2])
+        out = self.page('mario', 'r')
+        self.assertEqual(out['rows'][3].split(' | ')[1:3], ['Color 2', 'gets 4 files'])   # (numshb, numatb, the voice's two)
+        self.assertEqual(out['rows'][4].split(' | ')[1:3], ['Color 3', 'gets 2 files'])
+        self.game(self.ui_game('gaogaen'))
+        self.primo()
+        detail = self.page('gaogaen')['rows'][-2]
+        self.assertRegex(detail, r'-Its (championbelt, rope|rope, championbelt) \(color 1\) go with each of its colors')
+
+    def test_a_color_off_shows_the_icon_of_the_one_there_now(self):
+        self.mod('A Pack', [f'fighter/mario/model/body/c{c:02d}/model.numdlb' for c in (5, 6)] +
+                 [f'ui/replace/chara/chara_2/chara_2_mario_{c:02d}.bntx' for c in (5, 6)])
+        self.mod('Z Pack', [f'fighter/mario/model/body/c{c:02d}/model.numdlb' for c in (0, 1)] +
+                 [f'ui/replace/chara/chara_2/chara_2_mario_{c:02d}.bntx' for c in (0, 1)])
+        (self.mods / 'windowsmash.toml').write_text('[mod."A Pack"]\nmario.c06 = "off"\n\n[mod."Z Pack"]\nmario.c00 = "c06"\n')
+        icons = self.page('mario')['rows'][0].split('|')[4:12]
+        self.assertTrue(icons[6].endswith('/Z Pack/ui/replace/chara/chara_2/chara_2_mario_00.bntx'), icons[6])   # (A's off: Z's there)
+        self.assertTrue(icons[5].endswith('/A Pack/ui/replace/chara/chara_2/chara_2_mario_05.bntx'), icons[5])
 
 if __name__ == '__main__':
     unittest.main()

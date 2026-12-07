@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# WindowSmash as an AppImage (tools/linux/build_appimage.py). The AppImage holds the program, its
+# libraries, the module images, fonts, the shader index and launchers - the same as the ssbu-linux
+# package, with no save, no mods and no settings - and is read-only. Everything the game writes
+# goes to a folder of its own, the data folder:
+#
+#   ${WINDOWSMASH_HOME:-${XDG_DATA_HOME:-~/.local/share}/WindowSmash}/
+#     save/  mods/  cache/  build/play.log  netplay.ini  display.ini  controllers.ini  screenshots/ ...
+#     game/  (put the game data here: the NCA and romfs_patch.bin - the launchers look here first)
+#
+# The data folder is laid out as the package's folder: the AppImage's large files linked into it,
+# the launchers copied, the shader cache and saved modules copied where missing. What the last
+# AppImage put there and this one no longer has is removed; the player's own files are never
+# touched. The links go through one, .appimage, to the AppImage's mount: the mount is new at each
+# start, so only that link is made again. The rest is done once for each AppImage (.appimage-stamp:
+# its path, size and time), so a start with the same AppImage is quick.
+#
+# Usage: WindowSmash.AppImage [--offline | --lan | --host | --join | --unlock | --deps] [game options]
+#        WindowSmash.AppImage --data             the data folder (save/, mods/ ...)
+#        WindowSmash.AppImage --check            the game data, DLC, save, libraries: checked, the game
+#                                                not started (exit 0: all well, 2: warnings, 1: cannot start)
+#        WindowSmash.AppImage --install          this AppImage to ~/Applications/WindowSmash.AppImage
+#                                                (the one there replaced) and to the applications menu
+#        WindowSmash.AppImage --update <file>    the installed one replaced by <file>, then started
+#        WindowSmash.AppImage --import <ssbu-linux folder>
+#                                                from another folder of the game on this PC: its settings
+#                                                (display.ini, controllers.ini, netplay.ini - the ones here
+#                                                kept as *.before-import) and its compiled shaders
+#                                                (dump/shadercache, dump/spirvcache: copied where missing)
+#        WindowSmash.AppImage --import-shaders <ssbu-linux folder>   the shaders only
+#
+# Before a game launcher (online, --offline, --lan, --host, --join) the data folder is checked
+# (scripts/preflight.sh): no game data - said, in a dialog when there is no terminal, and the game not
+# started; no save - a new one is made (a save copied a folder too deep: moved into place if asked);
+# no DLC - a warning. Moving to another PC: README-LINUX.md.
+set -u
+HERE="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+GAME="$HERE/game"
+DATA="${WINDOWSMASH_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/WindowSmash}"
+INSTALLED="$HOME/Applications/WindowSmash.AppImage"
+LIST=.appimage-files   # (in the data folder: what the AppImage put there, "<how> <path>" a line)
+MOUNT=.appimage        # (in the data folder: a link to the AppImage's folder, the others' way to it)
+STAMP=.appimage-stamp  # (in the data folder: the AppImage the folder was last laid out for)
+
+say() { printf '%s\n' "$*"; }
+
+# Copy a folder's files where missing (coreutils 9's --update=none, else the older -n)
+copy_missing() {
+    mkdir -p "$2"
+    cp -r --update=none "$1/." "$2/" 2>/dev/null || cp -rn "$1/." "$2/" 2>/dev/null || true
+}
+
+# The AppImage this is: its file's path, size and time, and its file list (no file, as an extracted
+# AppDir: nothing to tell one from another, so laid out in full each time)
+appimage_stamp() {
+    [ -n "${APPIMAGE:-}" ] && [ -f "$APPIMAGE" ] || return 1
+    printf '%s %s\n' "$(stat -L -c '%n %s %Y' "$APPIMAGE")" "$(cksum < "$GAME/$LIST")"
+}
+
+# A link's target, through $MOUNT, from where the link is: dump/modules/x -> ../../.appimage/game/dump/modules/x
+mount_target() {
+    local up=${1//[^\/]/}
+    printf '%s%s/game/%s' "${up//\//../}" "$MOUNT" "$1"
+}
+
+prepare() {
+    mkdir -p "$DATA" || { say "Cannot make the data folder $DATA"; exit 1; }
+    cd "$DATA" || exit 1
+    ln -sfn "$HERE" "$MOUNT"
+    local how path stamp
+    stamp=$(appimage_stamp) || stamp=
+    if [ -n "$stamp" ] && [ "$stamp" = "$(cat "$STAMP" 2>/dev/null)" ] && [ -f "$LIST" ]; then
+        # (laid out for this AppImage already: only what the player may have deleted, the settings
+        # the AppImage brings - display.ini the game would otherwise write with its own defaults)
+        while read -r how path; do
+            [ "$how" = keep ] && [ ! -e "$path" ] && { mkdir -p "$(dirname "$path")"; cp -p "$GAME/$path" "$path"; }
+        done < "$GAME/$LIST"
+        mkdir -p save mods cache build game screenshots
+        return 0
+    fi
+    rm -f "$STAMP"
+    declare -A now=()
+    while read -r how path; do now[$path]=$how; done < "$GAME/$LIST"
+    # what the last AppImage put here: its links made again; copies it has no more, removed
+    if [ -f "$LIST" ]; then
+        while read -r how path; do
+            case "$how" in
+            link) [ -L "$path" ] && rm -f "$path" ;;
+            copy) [ -z "${now[$path]:-}" ] && [ -f "$path" ] && rm -f "$path" ;;
+            esac
+        done < "$LIST"
+    fi
+    # shaders of a translator this AppImage no longer has: never read again
+    local versions
+    versions=$(ls "$GAME/dump/shadercache" 2>/dev/null | sed -n 's/^\(v[0-9]*\)d\{0,1\}_.*/\1/p' | sort -u)
+    if [ -n "$versions" ] && [ -d dump/shadercache ]; then
+        local f v
+        for f in dump/shadercache/v*_*; do
+            [ -e "$f" ] || continue
+            v=${f#dump/shadercache/}; v=${v%%_*}; v=${v%d}   # (v13d_: v13's, its dispatch forced)
+            grep -qx "$v" <<<"$versions" || rm -f "$f"
+        done
+    fi
+    while read -r how path; do
+        case "$how" in
+        link) mkdir -p "$(dirname "$path")"; ln -sfn "$(mount_target "$path")" "$path" ;;
+        copy) mkdir -p "$(dirname "$path")"; rm -f "$path"; cp -p "$GAME/$path" "$path" ;;
+        keep) [ -e "$path" ] || { mkdir -p "$(dirname "$path")"; cp -p "$GAME/$path" "$path"; } ;;
+        seed) copy_missing "$GAME/$path" "$path" ;;
+        esac
+    done < "$GAME/$LIST"
+    cp -f "$GAME/$LIST" "$LIST"
+    mkdir -p save mods cache build game screenshots
+    [ -z "$stamp" ] || printf '%s\n' "$stamp" > "$STAMP"
+}
+
+install_desktop() {   # (the applications menu: the installed AppImage, its icon)
+    local apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    mkdir -p "$apps"
+    cp -f "$HERE/windowsmash.png" "$DATA/windowsmash.png" 2>/dev/null
+    cat > "$apps/windowsmash.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=WindowSmash
+Comment=The native port, from the AppImage (data in $DATA)
+Exec="$INSTALLED"
+Icon=$DATA/windowsmash.png
+Terminal=false
+Categories=Game;
+EOF
+}
+
+# The installed AppImage replaced by $1 (written beside it first: a game playing from it keeps the old one)
+install_from() {
+    local src="$1"
+    [ -f "$src" ] || { say "No AppImage at $src"; exit 1; }
+    mkdir -p "$(dirname "$INSTALLED")"
+    if [ "$(readlink -f "$src")" != "$(readlink -f "$INSTALLED")" ]; then
+        cp -f "$src" "$INSTALLED.partial" && chmod 755 "$INSTALLED.partial" && mv -f "$INSTALLED.partial" "$INSTALLED" ||
+            { rm -f "$INSTALLED.partial"; say "Cannot write $INSTALLED"; exit 1; }
+    fi
+    install_desktop
+    say "Installed: $INSTALLED"
+}
+
+import_shaders() {   # (only the shader translator's version this AppImage has: older ones are never read)
+    local from="${1%/}" v n=0 f name
+    [ -d "$from/dump/shadercache" ] || { say "No dump/shadercache in $from"; exit 1; }
+    prepare
+    v=$(ls "$GAME/dump/shadercache" 2>/dev/null | sed -n 's/^\(v[0-9]*\)d\{0,1\}_.*/\1/p' | sort -u | head -n 1)
+    [ -n "$v" ] || v=$(ls "$from/dump/shadercache" | sed -n 's/^\(v[0-9]*\)d\{0,1\}_.*/\1/p' | sort -t v -k 2 -n | tail -n 1)
+    for f in "$from/dump/shadercache/${v}"_* "$from/dump/shadercache/${v}d"_*; do
+        [ -f "$f" ] || continue
+        name=${f##*/}
+        [ -e "dump/shadercache/$name" ] && continue
+        cp -p "$f" "dump/shadercache/$name" && n=$((n + 1))
+    done
+    say "$n shaders ($v) copied from $from"
+    if [ -d "$from/dump/spirvcache" ]; then
+        mkdir -p dump/spirvcache
+        copy_missing "$from/dump/spirvcache" dump/spirvcache
+        say "dump/spirvcache copied where missing"
+    fi
+}
+
+import_settings() {
+    local from="${1%/}" f n=0
+    for f in display.ini controllers.ini netplay.ini; do
+        [ -f "$from/$f" ] || continue
+        if [ -f "$f" ] && ! cmp -s "$from/$f" "$f"; then cp -p "$f" "$f.before-import"; fi
+        cp -p "$from/$f" "$f" && n=$((n + 1)) && say "$f copied from $from"
+    done
+    [ "$n" -gt 0 ] || say "No settings in $from (display.ini, controllers.ini, netplay.ini)"
+    grep -q '^renderer *= *vulkan' display.ini 2>/dev/null ||
+        say "Note: its display.ini uses DXVK - the visual fixes are in the Vulkan renderer (menu: Display > Renderer)"
+}
+
+where() {
+    say "Data folder: $DATA"
+    say "  mods:      $DATA/mods/        (a mod per folder, as in ARCropolis)"
+    say "  save:      $DATA/save/        (copy the save/ of your other folder here)"
+    say "  game data: $DATA/game/        (base-....nca and romfs_patch.bin; or anywhere in your home folder)"
+    say "  caches:    $DATA/dump/shadercache/ and dump/spirvcache/   (the shaders compiled: optional to copy)"
+    say "  settings:  $DATA/netplay.ini, display.ini, controllers.ini"
+    say "  log:       $DATA/build/play.log  (the check before starting: build/preflight.log)"
+    say "  never copy netplay_id.txt to another PC: each PC has its own"
+}
+
+# Started from the applications menu, nothing shows until the game's window: said at once, in a
+# notification that goes by itself (in the background: it may wait on the desktop's bus)
+starting() {
+    { [ -t 1 ] || [ -t 2 ]; } && return 0
+    [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v notify-send >/dev/null 2>&1 || return 0
+    notify-send -a WindowSmash -u low -t 8000 "WindowSmash" "Starting..." >/dev/null 2>&1 &
+}
+
+# The data folder's checks (scripts/preflight.sh): $1 preflight_run or preflight_report. In a subshell
+# without set -u (common.sh reads variables that may be unset), in the data folder prepare left us in.
+preflight() {
+    ( set +u; . ./scripts/common.sh && . ./scripts/preflight.sh && "$1" )
+}
+
+launcher=run.sh
+case "${1:-}" in
+--data|--where) where; exit 0 ;;
+--install)
+    [ -n "${APPIMAGE:-}" ] || { say "--install: run it from the .AppImage file"; exit 1; }
+    install_from "$APPIMAGE"; prepare; where; exit 0 ;;
+--update)
+    [ -n "${2:-}" ] || { say "Usage: --update <new WindowSmash.AppImage>"; exit 1; }
+    install_from "$2"
+    say "Starting the new one once to lay out the data folder..."
+    exec "$INSTALLED" --prepare ;;
+--prepare) prepare; say "Data folder ready: $DATA"; exit 0 ;;
+--check) prepare; preflight preflight_report; exit $? ;;
+--import)
+    [ -n "${2:-}" ] || { say "Usage: --import <the old ssbu-linux folder>"; exit 1; }
+    [ -d "$2" ] || { say "No folder $2"; exit 1; }
+    from=$(readlink -f "$2")
+    prepare
+    import_settings "$from"
+    [ -d "$from/dump/shadercache" ] && import_shaders "$from"
+    exit 0 ;;
+--import-shaders)
+    [ -n "${2:-}" ] || { say "Usage: --import-shaders <the old ssbu-linux folder>"; exit 1; }
+    import_shaders "$(readlink -f "$2")"; exit 0 ;;
+--offline) launcher=run-offline.sh; shift ;;
+--lan) launcher=run-lan.sh; shift ;;
+--host) launcher=host-netplay.sh; shift ;;
+--join) launcher=join-netplay.sh; shift ;;
+--unlock) launcher=unlock-all-fighters.sh; shift ;;
+--deps) launcher=install-deps.sh; shift ;;
+--online) shift ;;
+-h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+case "$launcher" in
+run.sh|run-offline.sh|run-lan.sh|host-netplay.sh|join-netplay.sh)
+    starting
+    prepare
+    preflight preflight_run || exit 1 ;;
+*) prepare ;;
+esac
+exec bash "./$launcher" "$@"

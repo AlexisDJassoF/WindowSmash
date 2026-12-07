@@ -48,6 +48,9 @@ static int pos_of(const ModMenu *m, int item) {   /* its place in the page, -1 n
 
 static void say(ModMenu *m, int bad, const char *text);
 
+/* A pack: a skin of one fighter in more than one of its own colors (left out ones counted) - an accordion */
+static int several(const ModInfo *x) { return x->fighter[0] && x->fighters == 1 && x->all_colors & (x->all_colors - 1); }
+
 /* ---- the grid's tiles ---------------------------------------------------------------------- */
 static unsigned dest_colors(const ModInfo *x) {   /* its colors as loaded */
     unsigned out = 0;
@@ -56,8 +59,20 @@ static unsigned dest_colors(const ModInfo *x) {   /* its colors as loaded */
     return out;
 }
 
-static void mark(RosterSum *s, char kind, const char *why) {   /* (the first reason of the worst kind) */
-    if (s->mark == 'x' || (s->mark == '!' && kind == '!')) return;
+/* The first other enabled skin of mod i's fighter (list order: the one the game shows first) that loads
+ * in color dest, or -1 */
+static int skin_at(const ModList *l, int i, int dest) {
+    const ModInfo *x = &l->mods[i];
+    for (int k = 0; k < l->n; k++) {
+        const ModInfo *y = &l->mods[k];
+        if (k != i && y->enabled && y->fighters == 1 && !strcmp(y->fighter, x->fighter) && dest_colors(y) & 1u << dest) return k;
+    }
+    return -1;
+}
+
+static int mark_rank(char k) { return k == 'x' ? 3 : k == 'o' ? 2 : k == '!' ? 1 : 0; }
+static void mark(RosterSum *s, char kind, const char *why) {   /* (the first reason of the worst kind: x, then o, then !) */
+    if (mark_rank(s->mark) >= mark_rank(kind)) return;
     s->mark = kind;
     mod_ascii(why, s->why, sizeof s->why);
 }
@@ -94,16 +109,12 @@ static void regroup(ModMenu *m) {
         s->on++;
         char why[240];
         if (x->high_colors) { snprintf(why, sizeof why, "%s has new colors (c08 and up): those files are left out", x->name); mark(s, 'x', why); }
-        if (x->fighter[0] && x->fighters == 1 && x->colors)
-            for (int k = 0; k < l->n; k++) {
-                const ModInfo *y = &l->mods[k];
-                if (k == i || !y->enabled || y->fighters != 1 || strcmp(y->fighter, x->fighter)) continue;
-                unsigned both = dest_colors(x) & dest_colors(y);
-                if (!both) continue;
-                snprintf(why, sizeof why, "%s and %s are both in color %d", k < i ? y->name : x->name, k < i ? x->name : y->name, __builtin_ctz(both) + 1);
-                mark(s, 'x', why);
-                break;
-            }
+        if (x->overlap) {   /* (a skin over another: mod_scan's find_overlaps) */
+            int c = __builtin_ctz(x->overlap), k = skin_at(l, i, c);
+            const char *y = k >= 0 ? l->mods[k].name : x->overlap_with;
+            snprintf(why, sizeof why, "%s and %s are both in color %d", k >= 0 && k < i ? y : x->name, k >= 0 && k < i ? x->name : y, c + 1);
+            mark(s, 'o', why);
+        }
         if (x->gameplay) { snprintf(why, sizeof why, "%s changes more than looks", x->name); mark(s, '!', why); }
         if (x->has_stream) { snprintf(why, sizeof why, "%s has music (stream:), not supported yet", x->name); mark(s, '!', why); }
         if (x->has_config) { snprintf(why, sizeof why, "%s has a config.json", x->name); mark(s, '!', why); }
@@ -120,6 +131,9 @@ static void regroup(ModMenu *m) {
     m->pmods = m->npage;
     if (m->tile == ROSTER_OTHER)
         for (int k = 0; k < m->nhosts; k++) m->page[m->npage++] = l->n + k;
+    m->open = m->open_key[0] ? mod_find(l, m->open_key) : -1;   /* (the open accordion: its mod by key, still a pack of this page) */
+    if (m->open >= 0 && (m->tile_of[m->open] != m->tile || !several(&l->mods[m->open]))) m->open = -1;
+    if (m->open < 0) m->open_key[0] = 0;
 }
 
 static int grid_rows(const ModMenu *m) { return (ROSTER_TILES + m->cols - 1) / m->cols; }
@@ -136,6 +150,8 @@ void mod_menu_init(ModMenu *m, ModList *l) {
     regroup(m);
     m->sel = -1;
     m->cursor_shown = 1;
+    m->anim_sel = -2;   /* (the first tick: every box where it is) */
+    m->sel_c = -1, m->open = -1, m->slot_at = -1;
     center(m);
 }
 
@@ -148,6 +164,7 @@ static void select_key(ModMenu *m, const char *key, int pos) {
     if (i < 0 && m->pmods) i = m->page[pos < 0 ? 0 : pos < m->pmods ? pos : m->pmods - 1];   /* (a mod's card, as before: not a host's) */
     m->sel = i;
     m->on_button = i < 0;
+    if (i < 0 || i != m->open || m->sel_c < 0 || !(m->l->mods[i].all_colors & 1u << m->sel_c)) m->sel_c = -1;   /* (its color's row, if still there) */
 }
 
 void mod_menu_reload(ModMenu *m) {
@@ -157,13 +174,57 @@ void mod_menu_reload(ModMenu *m) {
     int at = m->sel, pos = pos_of(m, m->sel), button = m->on_button;
     mod_scan(m->l, root);
     read_hosts(m);
-    if (at >= m->l->n && at < items(m) && on_page(m)) { regroup(m); m->sel = at; return; }   /* (a host's card: where it was) */
+    if (at >= m->l->n && at < items(m) && on_page(m)) { regroup(m); m->sel = at, m->sel_c = -1; return; }   /* (a host's card: where it was) */
     select_key(m, key, pos);
     if (button && on_page(m)) m->on_button = 1;
 }
 
 static ModInfo *selected(ModMenu *m) { return on_page(m) && !m->on_button && m->sel >= 0 && m->sel < m->l->n ? &m->l->mods[m->sel] : NULL; }
 
+
+/* ---- the page's rows (mod-slot-accordion): the cards, the open pack's colors under its own ---- */
+static int colors_rows(const ModMenu *m) { return m->tile == ROSTER_OTHER ? 0 : 1; }
+/* Where its own color c is in its accordion: as loaded, one left out at its own */
+static int row_color(const ModInfo *x, int c) { return x->off & 1u << c ? c : mod_color_to(x, c); }
+/* Its own colors (left out ones too) in the accordion's order: how many, into cs */
+static int acc_list(const ModInfo *x, int cs[MOD_COLORS]) {
+    int k = 0;
+    for (int c = 0; c < MOD_COLORS; c++)
+        if (x->all_colors & 1u << c) cs[k++] = c;
+    for (int i = 1; i < k; i++)
+        for (int j = i; j > 0 && row_color(x, cs[j - 1]) > row_color(x, cs[j]); j--) { int t = cs[j]; cs[j] = cs[j - 1]; cs[j - 1] = t; }
+    return k;
+}
+#define PAGE_ROWS (MOD_MAX + MENU_HOSTS + 1 + MOD_COLORS)
+/* The rows under the colors' row: item (-1 the note, when there are no mods) and its color (-1 a card) */
+static int page_rows(const ModMenu *m, int *item, int *col) {
+    int k = 0;
+    if (!m->pmods) item[k] = -1, col[k++] = -1;
+    for (int p = 0; p < m->npage; p++) {
+        int i = m->page[p];
+        item[k] = i, col[k++] = -1;
+        if (i != m->open || i >= m->l->n) continue;
+        int cs[MOD_COLORS], n = acc_list(&m->l->mods[i], cs);
+        for (int j = 0; j < n; j++) item[k] = i, col[k++] = cs[j];
+    }
+    return k;
+}
+
+/* The selected pack's accordion opened (the other one closed): not past the rows the menu scrolls */
+static void acc_open(ModMenu *m) {
+    ModInfo *x = selected(m);
+    if (!x || !several(x) || m->open == m->sel) return;
+    int item[PAGE_ROWS], col[PAGE_ROWS];
+    m->open = -1;
+    if (colors_rows(m) + page_rows(m, item, col) + __builtin_popcount(x->all_colors) + 2 > MENU_MAX_ROWS) {
+        m->open_key[0] = 0;
+        say(m, 1, "Too many mods on this page to show its colors");
+        return;
+    }
+    m->open = m->sel;
+    snprintf(m->open_key, sizeof m->open_key, "%s", x->key);
+}
+static void acc_close(ModMenu *m) { m->open = -1, m->open_key[0] = 0, m->sel_c = -1; }
 
 static void act_delete_host(ModMenu *m) {
     const HostSummary *h = host_of(m);
@@ -175,6 +236,7 @@ static void act_delete_host(ModMenu *m) {
     read_hosts(m);
     regroup(m);
     m->sel = m->npage ? m->page[pos < m->npage ? pos : m->npage - 1] : -1;
+    m->sel_c = -1;
     if (m->sel < 0) m->on_button = 1;
     snprintf(text, sizeof text, ok ? "%s's room mods deleted" : "Cannot delete %s's room mods", name);
     say(m, !ok, text);
@@ -232,22 +294,185 @@ static void act_delete(ModMenu *m) {
     } else { select_key(m, NULL, at); say(m, 1, err); }
 }
 
-static void act_move(ModMenu *m) {
+/* ---- placing a skin (mod-slot-overlap-and-split): the move, after asking about each other skin there ---- */
+/* "color 3", "colors 3 and 5" of a mask of colors */
+static void mask_text(unsigned mask, char *out, unsigned n) {
+    int k = __builtin_popcount(mask), i = 0;
+    unsigned o = (unsigned)snprintf(out, n, "color%s ", k > 1 ? "s" : "");
+    for (int c = 0; c < MOD_COLORS && o < n; c++)
+        if (mask & 1u << c) {
+            o += (unsigned)snprintf(out + o, n - o, "%s%d", i == 0 ? "" : i == k - 1 ? " and " : ", ", c + 1);
+            i++;
+        }
+}
+
+/* Its color (loaded) that loads at dest, -1 none */
+static int own_at(const ModInfo *x, int dest) {
+    for (int c = 0; c < MOD_COLORS; c++)
+        if (x->colors & 1u << c && mod_color_to(x, c) == dest) return c;
+    return -1;
+}
+
+/* Where the placement asked about takes the mod's colors (as loaded) */
+static unsigned pend_want(const ModMenu *m, const ModInfo *x) {
+    if (m->pend_color) return 1u << m->pend_to;
+    unsigned want = 0;
+    for (int c = 0; c < MOD_COLORS; c++)
+        if (x->colors & 1u << c) { int to = mod_color_to(x, c) + m->pend_delta; if (to >= 0 && to < MOD_COLORS) want |= 1u << to; }
+    return want;
+}
+
+/* Whether the other skin o (its colors where, there) can take the moved one's place instead: one color
+ * each, the moved one's color free of every other skin and of o's own, and o's body there */
+static int can_swap(const ModMenu *m, int i, int o, unsigned where) {
+    const ModInfo *x = &m->l->mods[i], *y = &m->l->mods[o];
+    if (where & (where - 1)) return 0;
+    int from;   /* (the color the moved one leaves) */
+    if (m->pend_color) {
+        from = mod_color_to(x, m->pend_c);
+        if (own_at(x, m->pend_to) >= 0) return 0;   /* (another of its own goes there) */
+    } else {
+        unsigned d = dest_colors(x);
+        if (!d || d & (d - 1)) return 0;
+        from = __builtin_ctz(d);
+    }
+    if (dest_colors(y) & 1u << from) return 0;
+    for (int k = 0; k < m->l->n; k++) {
+        const ModInfo *z = &m->l->mods[k];
+        if (k != i && k != o && z->enabled && z->fighters == 1 && !strcmp(z->fighter, x->fighter) && dest_colors(z) & 1u << from) return 0;
+    }
+    return mod_can_move_slot(m->l, o, own_at(y, __builtin_ctz(where)), from);
+}
+
+static void place_ask(ModMenu *m);
+
+/* Out of moving one color: the selection on its row (mod-slot-accordion) */
+static void end_color(ModMenu *m, int c) {
+    m->moving = MOVING_NO, m->delta = 0, m->slot_at = -1;
+    const ModInfo *x = selected(m);
+    m->sel_c = x && m->sel == m->open && c >= 0 && x->all_colors & 1u << c ? c : -1;
+}
+
+static void place_finish(ModMenu *m) {
+    char err[200], text[300];
+    m->dialog = 0, m->dialog_sel = 0;
+    int i = mod_find(m->l, m->pend_key);
+    if (i < 0) { m->moving = MOVING_NO; return; }
+    int ok = m->pend_color ? mod_move_slot(m->l, i, m->pend_c, m->pend_to, err, sizeof err) : mod_move(m->l, i, m->pend_delta, err, sizeof err);
+    select_key(m, m->pend_key, pos_of(m, i));
+    if (!ok) { say(m, 1, err); return; }
+    ModInfo *now = selected(m);
+    m->anim_flash = ANIM_FLASH;   /* (it lands: the colors placed flash) */
+    m->anim_flash_mask = m->pend_color ? 1u << m->pend_c : now ? now->colors : 0;
+    if (m->pend_color) {
+        snprintf(text, sizeof text, "Its color %d moved to color %d%s - at the next Play", m->pend_c + 1, m->pend_to + 1, m->place_done);
+        end_color(m, m->pend_c);   /* (out of moving, on that color's row) */
+    } else {
+        int c = now && now->colors ? mod_color_to(now, __builtin_ctz(now->colors)) : 0;
+        snprintf(text, sizeof text, "Moved to color %d%s - at the next Play", c + 1, m->place_done);
+        m->moving = MOVING_NO, m->delta = 0;
+    }
+    say(m, 0, text);
+}
+
+/* The placement of the selected mod (MOVING_MOD: all its colors by delta; MOVING_COLOR: slot_at to
+ * slot_to): straight away onto free colors, else after the question about each other skin there */
+static void place(ModMenu *m) {
     ModInfo *x = selected(m);
     if (!x) return;
-    char key[128], err[200], text[240];
-    snprintf(key, sizeof key, "%s", x->key);
-    int other = mod_occupant(m->l, m->sel, m->delta);
-    char other_name[96] = "";
-    if (other >= 0) snprintf(other_name, sizeof other_name, "%s", m->l->mods[other].name);
-    if (mod_move(m->l, m->sel, m->delta, err, sizeof err)) {
-        select_key(m, key, pos_of(m, m->sel));
-        ModInfo *now = selected(m);
-        int c = now && now->colors ? mod_color_to(now, __builtin_ctz(now->colors)) : 0;
-        if (*other_name) snprintf(text, sizeof text, "Moved to color %d, %s to its place - at the next Play", c + 1, other_name);
-        else snprintf(text, sizeof text, "Moved to color %d - at the next Play", c + 1);
-        say(m, 0, text);
-    } else say(m, 1, err);
+    m->pend_color = m->moving == MOVING_COLOR;
+    if (m->pend_color) {
+        if (m->slot_to == mod_color_to(x, m->slot_at)) { end_color(m, m->slot_at); return; }   /* (where it was) */
+        m->pend_c = m->slot_at, m->pend_to = m->slot_to;
+    } else {
+        if (!m->delta) { m->moving = MOVING_NO; return; }
+        m->pend_delta = m->delta;
+    }
+    snprintf(m->pend_key, sizeof m->pend_key, "%s", x->key);
+    int who[PLACE_MAX];
+    m->place_n = mod_occupants(m->l, m->sel, pend_want(m, x), who, m->place_where, PLACE_MAX);
+    for (int k = 0; k < m->place_n; k++) snprintf(m->place_key[k], sizeof m->place_key[k], "%s", m->l->mods[who[k]].key);
+    m->place_at = 0;
+    m->place_done[0] = 0;
+    place_ask(m);
+}
+
+/* The next other skin to ask about (those an earlier answer took away skipped), else the move */
+static void place_ask(ModMenu *m) {
+    int i = mod_find(m->l, m->pend_key);
+    for (; m->place_at < m->place_n && i >= 0; m->place_at++) {
+        int o = mod_find(m->l, m->place_key[m->place_at]);
+        const ModInfo *y = o >= 0 ? &m->l->mods[o] : NULL;
+        unsigned still = y && y->enabled ? dest_colors(y) & pend_want(m, &m->l->mods[i]) : 0;
+        if (!still) continue;
+        m->place_where[m->place_at] = still;
+        m->nplace_opts = 0;
+        m->place_opts[m->nplace_opts++] = still == dest_colors(y) ? PLACE_OPT_DISABLE : PLACE_OPT_LEAVE_OUT;   /* (its only colors: the mod) */
+        if (can_swap(m, i, o, still)) m->place_opts[m->nplace_opts++] = PLACE_OPT_SWAP;
+        m->place_opts[m->nplace_opts++] = PLACE_OPT_ANYWAY;
+        m->place_opts[m->nplace_opts++] = PLACE_OPT_CANCEL;
+        m->dialog = 4, m->dialog_sel = 0;
+        return;
+    }
+    place_finish(m);
+}
+
+static int place_event(ModMenu *m, int ev) {
+    switch (ev) {
+    case MENU_UP: case MENU_LEFT: if (m->dialog_sel > 0) m->dialog_sel--; return MOD_EV_NONE;
+    case MENU_DOWN: case MENU_RIGHT: if (m->dialog_sel + 1 < m->nplace_opts) m->dialog_sel++; return MOD_EV_NONE;
+    case MENU_BACK: break;
+    case MENU_ACCEPT: break;
+    default: return MOD_EV_NONE;
+    }
+    int opt = ev == MENU_BACK ? PLACE_OPT_CANCEL : m->place_opts[m->dialog_sel];
+    int o = mod_find(m->l, m->place_key[m->place_at]), i = mod_find(m->l, m->pend_key);
+    if (opt == PLACE_OPT_CANCEL || o < 0 || i < 0) {
+        m->dialog = 0, m->dialog_sel = 0;
+        select_key(m, m->pend_key, pos_of(m, i));
+        say(m, 0, *m->place_done ? "Not moved - what was chosen for the others stays" : "Not moved");
+        return MOD_EV_NONE;
+    }
+    char err[200] = "", name[96], colors[48];
+    unsigned where = m->place_where[m->place_at];
+    mod_ascii(m->l->mods[o].name, name, sizeof name);
+    mask_text(where, colors, sizeof colors);
+    unsigned d = (unsigned)strlen(m->place_done);
+    int ok = 1;
+    switch (opt) {
+    case PLACE_OPT_LEAVE_OUT:
+        for (int c = 0; c < MOD_COLORS && ok; c++)
+            if (where & 1u << c) {
+                int own = own_at(&m->l->mods[o], c);
+                ok = own >= 0 && mod_set_slot_off(m->l, o, own, 1, err, sizeof err);
+                o = mod_find(m->l, m->place_key[m->place_at]);
+            }
+        snprintf(m->place_done + d, sizeof m->place_done - d, ", %s's %s left out", name, colors);
+        break;
+    case PLACE_OPT_DISABLE:
+        ok = mod_set_enabled(m->l, o, 0, err, sizeof err);
+        snprintf(m->place_done + d, sizeof m->place_done - d, ", %s disabled", name);
+        break;
+    case PLACE_OPT_SWAP: {
+        const ModInfo *x = &m->l->mods[i];
+        int from = m->pend_color ? mod_color_to(x, m->pend_c) : __builtin_ctz(dest_colors(x));
+        ok = mod_move_slot(m->l, o, own_at(&m->l->mods[o], __builtin_ctz(where)), from, err, sizeof err);
+        snprintf(m->place_done + d, sizeof m->place_done - d, ", %s to its place", name);
+        break;
+    }
+    case PLACE_OPT_ANYWAY:
+        snprintf(m->place_done + d, sizeof m->place_done - d, ", over %s", name);
+        break;
+    }
+    if (!ok) {
+        m->dialog = 0, m->dialog_sel = 0;
+        select_key(m, m->pend_key, pos_of(m, i));
+        say(m, 1, *err ? err : "Cannot change the other mod");
+        return MOD_EV_NONE;
+    }
+    m->place_at++;
+    place_ask(m);
+    return MOD_EV_NONE;
 }
 
 /* The selected mod's colors as loaded, in order: how many, into list */
@@ -364,30 +589,19 @@ static int recovery_choice(ModMenu *m, int ev) {
     return MOD_EV_NONE;
 }
 
-/* ---- the colors a mod loads (mod_set_slot_off): while moving, up/down choose, X toggles ------------ */
-static int slot_step(const ModInfo *x, int from, int step) {   /* the mod's next own color (any, left out or not) */
-    for (int k = 1; k <= MOD_COLORS; k++) {
-        int c = ((from + step * k) % MOD_COLORS + MOD_COLORS) % MOD_COLORS;
-        if (x->all_colors & 1u << c) return c;
-    }
-    return from;
-}
-
-static void act_slot(ModMenu *m) {
+/* ---- the colors a mod loads (mod_set_slot_off): A on one of its accordion's rows ----------------- */
+static void act_slot(ModMenu *m, int c) {
     ModInfo *x = selected(m);
-    if (!x) return;
-    int c = m->slot_at, off = !(x->off & 1u << c);
-    char err[200], text[200];
-    if (!(x->all_colors & 1u << c)) return;
-    if (off && !(x->colors & ~(1u << c))) { say(m, 1, "It is its only color left: disable the mod instead"); return; }
-    char key[128];
+    if (!x || c < 0 || c >= MOD_COLORS || !(x->all_colors & 1u << c)) return;
+    int off = !(x->off & 1u << c), first = off && !x->off && mod_has_shared_files(x);
+    char err[200], text[240], key[128], who[64];
+    if (off && !(x->colors & ~(1u << c))) { say(m, 1, "It is its only color on: disable the mod instead"); return; }
     snprintf(key, sizeof key, "%s", x->key);
+    snprintf(who, sizeof who, "%s", mod_fighter_name(x->fighter));
     if (!mod_set_slot_off(m->l, m->sel, c, off, err, sizeof err)) { say(m, 1, err); return; }
-    regroup(m);
-    m->sel = mod_find(m->l, key);
-    if (m->sel < 0) { m->moving = 0; return; }
-    if (!mod_can_move(m->l, m->sel, m->delta)) m->delta = 0;   /* (the colors it keeps may not go as far) */
-    snprintf(text, sizeof text, off ? "Its color %d left out: it does not load (nor its files for every color)" : "Its color %d taken back", c + 1);
+    select_key(m, key, pos_of(m, m->sel));
+    if (first) snprintf(text, sizeof text, "Its color %d off - its shared %s files (no color) stop loading too, in all its colors", c + 1, who);
+    else snprintf(text, sizeof text, off ? "Its color %d off - at the next Play" : "Its color %d on - at the next Play", c + 1);
     say(m, 0, text);
 }
 
@@ -397,13 +611,13 @@ static void open_tile(ModMenu *m, int tile);
 /* "own sound bank x2, region suffix" - its report's findings of kind (fixable or warning), by rule */
 static void findings_list(const ModReport *r, int kind, char *out, unsigned n) {
     static const char *const RULE[] = {"", "region suffix (+us_en...)", "voice of no color", "a sound bank of its own", "sounds missing",
-                                       "a damaged sound file", "files for every color", "a crowd cheer"};
-    int count[8] = {0};
+                                       "a damaged sound file", "files for every color", "a crowd cheer", "game databases it cannot fill"};
+    int count[NR_LAST + 1] = {0};
     for (int i = 0; i < r->n; i++)
-        if (r->v[i].kind == kind && r->v[i].rule > 0 && r->v[i].rule < 8) count[r->v[i].rule]++;
+        if (r->v[i].kind == kind && r->v[i].rule > 0 && r->v[i].rule <= NR_LAST) count[r->v[i].rule]++;
     unsigned o = 0;
     out[0] = 0;
-    for (int k = 1; k < 8 && o < n; k++)
+    for (int k = 1; k <= NR_LAST && o < n; k++)
         if (count[k]) o += (unsigned)snprintf(out + o, n - o, "%s%s%s", o ? ", " : "", RULE[k], count[k] > 1 ? (char[8]){' ', 'x', (char)('0' + (count[k] > 9 ? 9 : count[k])), 0} : "");
 }
 
@@ -427,7 +641,7 @@ static int norm_open(ModMenu *m) {
             else warns++;
         }
         if (fixes + warns > NORM_SUMMARY) {
-            m->level = 0, m->sel = -1, m->on_button = 0;   /* (the grid under it: the tiles marked) */
+            m->level = 0, m->sel = -1, m->sel_c = -1, m->on_button = 0;   /* (the grid under it: the tiles marked) */
             unsigned o = (unsigned)snprintf(m->norm_text, sizeof m->norm_text, "Check your mods\t");
             if (fixes && o < sizeof m->norm_text)
                 o += (unsigned)snprintf(m->norm_text + o, sizeof m->norm_text - o,
@@ -450,7 +664,7 @@ static int norm_open(ModMenu *m) {
         if (i < 0 || (!m->norm_review && (m->norm[i] != NORM_PENDING || !m->l->mods[i].enabled)) || m->norm[i] == NORM_NONE) continue;
         const ModInfo *x = &m->l->mods[i];
         open_tile(m, m->tile_of[i]);
-        m->sel = i, m->on_button = 0;
+        m->sel = i, m->sel_c = -1, m->on_button = 0;
         ModReport r;
         if (!mod_report_get(x, m->l->root, mod_content_hash(x, m->l->root), &r)) continue;
         char name[96], fix[300], warn[300], where[96] = "";
@@ -573,7 +787,7 @@ static int norm_event(ModMenu *m, int ev) {
     if (m->norm_review) m->norm_at = m->norm_n;
     if (!norm_open(m)) {   /* (the last one: its page stays, it selected) */
         int i = mod_find(m->l, key);
-        if (i >= 0) { open_tile(m, m->tile_of[i]); m->sel = i; m->on_button = 0; }
+        if (i >= 0) { open_tile(m, m->tile_of[i]); m->sel = i; m->sel_c = -1; m->on_button = 0; }
     }
     return MOD_EV_NONE;
 }
@@ -590,7 +804,8 @@ static void norm_review(ModMenu *m, const ModInfo *x) {   /* the selected mod's 
 static void open_tile(ModMenu *m, int tile) {   /* its page, its first mod selected */
     m->tile = tile;
     m->level = 1;
-    m->moving = 0, m->delta = 0, m->preview = 0;
+    m->moving = 0, m->delta = 0, m->slot_at = -1;
+    m->sel_c = -1, m->open = -1, m->open_key[0] = 0;   /* (every accordion closed) */
     regroup(m);
     m->sel = m->npage ? m->page[0] : -1;
     m->on_button = !m->npage;
@@ -693,6 +908,7 @@ void mod_menu_set_cols(ModMenu *m, int cols) {
 int mod_menu_event(ModMenu *m, int ev, int c) {
     if (m->dialog == 2) return recovery_event(m, ev);
     if (m->dialog == 3) return norm_event(m, ev);
+    if (m->dialog == 4) return place_event(m, ev);
     if (m->dialog) {
         switch (ev) {
         case MENU_LEFT: case MENU_RIGHT: case MENU_UP: case MENU_DOWN: m->dialog_sel = !m->dialog_sel; break;
@@ -701,23 +917,31 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
         }
         return MOD_EV_NONE;
     }
-    if (m->moving) {
+    if (m->moving == MOVING_COLOR) {   /* (one of its colors alone: from its row, back to it) */
         switch (ev) {
         case MENU_LEFT: case MENU_RIGHT: {   /* (the next color it can go to: one of another body is passed over) */
+            int step = ev == MENU_LEFT ? -1 : 1;
+            for (int t = m->slot_to + step; t >= 0 && t < MOD_COLORS; t += step)
+                if (mod_can_move_slot(m->l, m->sel, m->slot_at, t)) { m->slot_to = t; break; }
+            break;
+        }
+        case MENU_ACCEPT: place(m); break;
+        case MENU_BACK: case MENU_MOVE: end_color(m, m->slot_at); break;   /* (that color where it was) */
+        case MENU_CHAR: if (c == 'm' || c == 'M') end_color(m, m->slot_at); break;
+        }
+        return MOD_EV_NONE;
+    }
+    if (m->moving) {   /* (all its colors: up/down and X do nothing) */
+        switch (ev) {
+        case MENU_LEFT: case MENU_RIGHT: {   /* (the next color they can go to: one of another body is passed over) */
             int step = ev == MENU_LEFT ? -1 : 1;
             for (int d = m->delta + step; d > -MOD_COLORS && d < MOD_COLORS; d += step)
                 if (mod_can_move(m->l, m->sel, d)) { m->delta = d; break; }
             break;
         }
-        case MENU_UP: case MENU_DOWN: {   /* (one of its colors, left out or not) */
-            const ModInfo *x = selected(m);
-            if (x) m->slot_at = slot_step(x, m->slot_at, ev == MENU_UP ? -1 : 1);
-            break;
-        }
-        case MENU_DELETE: act_slot(m); break;
-        case MENU_ACCEPT: m->moving = 0; if (m->delta) act_move(m); m->delta = 0; break;
-        case MENU_BACK: case MENU_MOVE: m->moving = 0; m->delta = 0; break;
-        case MENU_CHAR: if (c == 'm' || c == 'M') { m->moving = 0; m->delta = 0; } break;
+        case MENU_ACCEPT: place(m); break;
+        case MENU_BACK: case MENU_MOVE: m->moving = MOVING_NO; m->delta = 0; break;
+        case MENU_CHAR: if (c == 'm' || c == 'M') { m->moving = MOVING_NO; m->delta = 0; } break;
         }
         return MOD_EV_NONE;
     }
@@ -725,30 +949,24 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
                               c == 'n' || c == 'N' ? MENU_REVIEW : -1;
     if (!on_page(m)) return grid_event(m, ev);
     ModInfo *x = selected(m);
-    int pos = pos_of(m, m->sel), was = m->sel;
     switch (ev) {
-    case MENU_LEFT: case MENU_RIGHT:   /* (the preview: the mod's other colors) */
-        if (x) {
-            int list[MOD_COLORS], k = dest_list(x, list);
-            m->preview += ev == MENU_RIGHT ? 1 : -1;
-            if (m->preview >= k) m->preview = k - 1;
-            if (m->preview < 0) m->preview = 0;
-        }
+    case MENU_RIGHT: if (x) acc_open(m); break;          /* (a pack's colors shown, another's hidden) */
+    case MENU_LEFT: if (x && m->open == m->sel) acc_close(m); break;
+    case MENU_UP: case MENU_DOWN: {   /* (the cards and the open pack's rows, around through the button) */
+        int item[PAGE_ROWS], col[PAGE_ROWS], k = page_rows(m, item, col), step = ev == MENU_UP ? -1 : 1, at = -1;
+        for (int j = 0; j < k && !m->on_button; j++)
+            if (item[j] >= 0 && item[j] == m->sel && col[j] == m->sel_c) at = j;
+        int j = m->on_button || at < 0 ? (step > 0 ? 0 : k - 1) : at + step;
+        while (j >= 0 && j < k && item[j] < 0) j += step;
+        if (j < 0 || j >= k) m->on_button = 1;
+        else m->on_button = 0, m->sel = item[j], m->sel_c = col[j];
         break;
-    case MENU_UP:
-        if (m->on_button) { if (m->npage) { m->on_button = 0; m->sel = m->page[m->npage - 1]; } }
-        else if (pos > 0) m->sel = m->page[pos - 1];
-        else m->on_button = 1;   /* (around, to the button) */
-        break;
-    case MENU_DOWN:
-        if (m->on_button) { if (m->npage) { m->on_button = 0; m->sel = m->page[0]; } }
-        else if (pos >= 0 && pos + 1 < m->npage) m->sel = m->page[pos + 1];
-        else m->on_button = 1;
-        break;
+    }
     case MENU_ACCEPT:
         if (m->on_button) return MOD_EV_OPEN_FOLDER;
         if (host_of(m)) { say(m, 0, "Used when you join that host's room again (X deletes them)"); break; }
-        act_toggle(m);
+        if (m->sel_c >= 0) act_slot(m, m->sel_c);   /* (its color's row: that color on or off) */
+        else act_toggle(m);
         break;
     case MENU_DELETE:
         if (x || host_of(m)) { m->dialog = 1; m->dialog_sel = 0; }
@@ -759,64 +977,76 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
     case MENU_MOVE:
         if (!x) break;
         if (unmovable(x)) { say(m, 1, unmovable(x)); break; }
-        m->moving = 1;
         m->delta = 0;
-        m->slot_at = __builtin_ctz(x->colors);
         m->note[0] = 0;
+        if (m->sel_c >= 0) {   /* (its color's row: that one alone) */
+            if (x->off & 1u << m->sel_c) {
+                char text[120];
+                snprintf(text, sizeof text, "Its color %d is off: turn it on first to move it", m->sel_c + 1);
+                say(m, 1, text);
+                break;
+            }
+            m->moving = MOVING_COLOR;
+            m->slot_at = m->sel_c;
+            m->slot_to = mod_color_to(x, m->sel_c);
+            break;
+        }
+        m->moving = MOVING_MOD;
+        m->slot_at = -1;
         break;
     case MENU_BACK:
-        m->preview = 0;
         m->level = 0;   /* (the grid, the cursor on the tile it came from) */
         m->on_button = 0;
         m->sel = -1;
+        acc_close(m);
         m->cursor_shown = 1;
         center(m);
         break;
     }
-    if (m->sel != was) m->preview = 0;
     return MOD_EV_NONE;
 }
 
-/* The page's card at row (past the colors' row), as an item; -1 none (the note) */
-static int colors_rows(const ModMenu *m) { return m->tile == ROSTER_OTHER ? 0 : 1; }
-static int card_item(const ModMenu *m, int row) {
+/* The page's card or color row at row (past the colors' row): its item, -1 none (the note), and in *c its
+ * color (-1 the card) */
+static int card_item(const ModMenu *m, int row, int *c) {
+    int item[PAGE_ROWS], col[PAGE_ROWS], k = page_rows(m, item, col);
     row -= colors_rows(m);
-    int base = m->pmods ? m->pmods : 1;   /* (the hosts' cards after the mods', or after the note when there are none) */
-    if (row >= 0 && row < m->pmods) return m->page[row];
-    if (row >= base && row < base + m->npage - m->pmods) return m->page[m->pmods + row - base];
-    return -1;
+    *c = row >= 0 && row < k ? col[row] : -1;
+    return row >= 0 && row < k ? item[row] : -1;
 }
 
 int mod_menu_click_row(ModMenu *m, int row, int on_tag) {
     if (m->dialog) return MOD_EV_NONE;
     if (row == mod_menu_button_row(m)) {
-        m->moving = 0;
+        m->moving = 0, m->slot_at = -1;
         m->on_button = 1;
         return MOD_EV_OPEN_FOLDER;
     }
     if (!on_page(m)) return MOD_EV_NONE;   /* (the grid's tiles: mod_menu_click_tile) */
-    int item = card_item(m, row);
+    int c, item = card_item(m, row, &c);
     if (item < 0) return MOD_EV_NONE;
     if (item >= m->l->n) {
-        m->moving = 0, m->delta = 0, m->on_button = 0;
-        m->sel = item;
+        m->moving = 0, m->delta = 0, m->slot_at = -1, m->on_button = 0;
+        m->sel = item, m->sel_c = -1;
         return MOD_EV_NONE;
     }
-    if (m->moving && item != m->sel) { m->moving = 0; m->delta = 0; }
+    if (m->moving && (item != m->sel || c != m->sel_c)) m->moving = 0, m->delta = 0, m->slot_at = -1;   /* (another row: the move left) */
+    int again = !m->on_button && m->sel == item && m->sel_c == c;
     m->on_button = 0;
-    int again = m->sel == item;
-    if (!again) m->preview = 0;
-    m->sel = item;
-    if (on_tag && again && !m->moving) act_toggle(m);
+    m->sel = item, m->sel_c = c;
+    if (!again || m->moving) return MOD_EV_NONE;
+    if (on_tag) { if (c >= 0) act_slot(m, c); else act_toggle(m); }   /* (its tag: on or off) */
+    else if (c < 0 && several(&m->l->mods[item])) { if (m->open == item) acc_close(m); else acc_open(m); }   /* (a pack's card again) */
     return MOD_EV_NONE;
 }
 
 int mod_menu_click_action(ModMenu *m, int k) {
     if (m->dialog || !on_page(m) || k < 0) return MOD_EV_NONE;
     int ev = -1;
-    if (m->moving) ev = k == 0 ? MENU_ACCEPT : k == 1 ? MENU_BACK : k == 2 ? MENU_DELETE : -1;   /* place it here, cancel, leave out / take back */
+    if (m->moving) ev = k == 0 ? MENU_ACCEPT : k == 1 ? MENU_BACK : -1;          /* place it here, cancel */
     else if (host_of(m)) ev = k == 0 ? MENU_DELETE : -1;                           /* Delete */
     else if (!selected(m)) ev = k == 0 ? MENU_FOLDER : -1;                         /* Open the mods folder */
+    else if (m->sel_c >= 0) ev = k == 0 ? MENU_ACCEPT : k == 1 ? MENU_MOVE : k == 2 ? MENU_DELETE : -1;   /* a color's row: On/Off, Move this color, Delete */
     else {
         static const int ACTS[] = {MENU_ACCEPT, MENU_MOVE, MENU_SHARE, MENU_DELETE, MENU_REVIEW};   /* (detail's order: Enable/Disable, Move, Share, Delete, Check) */
         ev = k < 5 ? ACTS[k] : -1;
@@ -831,10 +1061,18 @@ int mod_menu_click_color(ModMenu *m, int c) {
     if (m->dialog || !x || c < 0 || c >= MOD_COLORS) return MOD_EV_NONE;
     int list[MOD_COLORS];
     if (!dest_list(x, list)) return MOD_EV_NONE;
+    if (!m->moving && m->sel_c >= 0) {   /* (a color's row selected: that color alone) */
+        mod_menu_event(m, MENU_MOVE, 0);
+        if (m->moving != MOVING_COLOR) return MOD_EV_NONE;
+    }
+    if (m->moving == MOVING_COLOR) {
+        if (mod_can_move_slot(m->l, m->sel, m->slot_at, c)) m->slot_to = c;
+        return MOD_EV_NONE;
+    }
     int want = c - list[0];   /* (all its colors together, the first one to c) */
     if (!m->moving) {
         if (unmovable(x)) { say(m, 1, unmovable(x)); return MOD_EV_NONE; }
-        m->moving = 1, m->delta = 0, m->note[0] = 0, m->slot_at = __builtin_ctz(x->colors);
+        m->moving = MOVING_MOD, m->delta = 0, m->note[0] = 0, m->slot_at = -1;
     }
     if (mod_can_move(m->l, m->sel, want)) m->delta = want;
     return MOD_EV_NONE;
@@ -846,19 +1084,28 @@ int mod_menu_click_dialog(ModMenu *m, int which) {
     return mod_menu_event(m, MENU_ACCEPT, 0);
 }
 
+int mod_menu_accordion(const ModMenu *m) {
+    const ModInfo *x = on_page(m) && !m->on_button && !m->moving && !m->dialog && m->sel >= 0 && m->sel < m->l->n ? &m->l->mods[m->sel] : NULL;
+    return !x || !several(x) ? 0 : m->open == m->sel ? 2 : 1;
+}
+
 /* ---- the rows ------------------------------------------------------------------------------- */
 int mod_menu_rows(const ModMenu *m) {
     if (!on_page(m)) return 2;   /* (the grid, the button) */
-    return colors_rows(m) + (m->pmods ? m->pmods : 1) + m->npage - m->pmods + 2;
+    int item[PAGE_ROWS], col[PAGE_ROWS];
+    return colors_rows(m) + page_rows(m, item, col) + 2;
 }
 int mod_menu_button_row(const ModMenu *m) { return mod_menu_rows(m) - 1; }
 static int detail_row(const ModMenu *m) { return on_page(m) ? mod_menu_rows(m) - 2 : -1; }
 int mod_menu_selected_row(const ModMenu *m) {
     if (m->on_button) return mod_menu_button_row(m);
     if (!on_page(m)) return 0;
-    int pos = pos_of(m, m->sel);
-    if (pos < 0) return mod_menu_button_row(m);
-    return colors_rows(m) + (pos < m->pmods ? pos : (m->pmods ? m->pmods : 1) + pos - m->pmods);
+    int item[PAGE_ROWS], col[PAGE_ROWS], k = page_rows(m, item, col);
+    for (int j = 0; j < k; j++)
+        if (item[j] >= 0 && item[j] == m->sel && col[j] == m->sel_c) return colors_rows(m) + j;
+    for (int j = 0; j < k; j++)
+        if (item[j] >= 0 && item[j] == m->sel) return colors_rows(m) + j;   /* (its row gone: its card) */
+    return mod_menu_button_row(m);
 }
 
 static void ago(long long last, char *out, size_t n) {
@@ -900,11 +1147,56 @@ static void host_detail(const ModMenu *m, const char *const keys[7], char *v, un
              name, h->active ? 'E' : 'D', name, when, change, use, HOST_DAYS, keys[1]);
 }
 
-/* "color 4", "colors 1, 2 and 5" (as loaded: moved by delta) */
-static void colors_text(const ModInfo *x, int delta, char *out, unsigned n) {
+/* Where color c of mod x shows: as loaded, the selected one's move under way taken into account (all its
+ * colors by delta; or one of them to slot_to, another of its own there swapped) */
+static int view_to(const ModMenu *m, const ModInfo *x, int c) {
+    int to = mod_color_to(x, c);
+    if (!m->moving || m->sel < 0 || m->sel >= m->l->n || x != &m->l->mods[m->sel]) return to;
+    if (m->moving == MOVING_MOD) return to + m->delta;
+    if (c == m->slot_at) return m->slot_to;
+    return to == m->slot_to ? mod_color_to(x, m->slot_at) : to;
+}
+
+/* ---- the colors row's transitions (D9) ---- */
+static float ease_out(float t) { t = t < 0 ? 0 : t > 1 ? 1 : t; float u = 1 - t; return 1 - u * u * u; }
+
+static const ModInfo *anim_mod(const ModMenu *m) {
+    return on_page(m) && !m->on_button && m->sel >= 0 && m->sel < m->l->n ? &m->l->mods[m->sel] : NULL;
+}
+
+int mod_menu_tick(ModMenu *m, float dt) {
+    const ModInfo *x = anim_mod(m);
+    int to[MOD_COLORS];
+    for (int c = 0; c < MOD_COLORS; c++) {
+        to[c] = x && x->colors & 1u << c ? view_to(m, x, c) : -1;
+        if (to[c] >= MOD_COLORS) to[c] = -1;
+    }
+    if (m->sel != m->anim_sel) {   /* (another mod: its boxes where they are, nothing lifted) */
+        for (int c = 0; c < MOD_COLORS; c++) m->anim_x[c] = m->anim_from[c] = (float)to[c], m->anim_to[c] = to[c];
+        m->anim_t = ANIM_SLIDE, m->anim_lift = 0, m->anim_flash = 0, m->anim_sel = m->sel;
+    } else if (memcmp(to, m->anim_to, sizeof to)) {   /* (a new place: from where each one is seen now) */
+        for (int c = 0; c < MOD_COLORS; c++) {
+            m->anim_from[c] = m->anim_to[c] < 0 || to[c] < 0 ? (float)to[c] : m->anim_x[c];
+            m->anim_to[c] = to[c];
+        }
+        m->anim_t = 0;
+    }
+    m->anim_t = m->anim_t + dt < ANIM_SLIDE ? m->anim_t + dt : ANIM_SLIDE;
+    float k = ease_out(m->anim_t / ANIM_SLIDE);
+    for (int c = 0; c < MOD_COLORS; c++)
+        m->anim_x[c] = to[c] < 0 ? -1 : m->anim_from[c] + ((float)to[c] - m->anim_from[c]) * k;
+    if (m->moving == MOVING_COLOR) m->anim_lift_c = m->slot_at;
+    float lift = m->moving == MOVING_COLOR ? 1 : 0, step = dt / ANIM_LIFT;
+    m->anim_lift = m->anim_lift < lift ? fminf(lift, m->anim_lift + step) : fmaxf(lift, m->anim_lift - step);
+    m->anim_flash = m->anim_flash > dt ? m->anim_flash - dt : 0;
+    return m->anim_t < ANIM_SLIDE || (m->anim_lift > 0 && m->anim_lift < 1) || m->anim_flash > 0;
+}
+
+/* "color 4", "colors 1, 2 and 5" (as shown: view_to) */
+static void colors_text(const ModMenu *m, const ModInfo *x, char *out, unsigned n) {
     int list[MOD_COLORS], k = 0;
     for (int c = 0; c < MOD_COLORS; c++)
-        if (x->colors & 1u << c) list[k++] = mod_color_to(x, c) + delta;
+        if (x->colors & 1u << c) list[k++] = view_to(m, x, c);
     for (int i = 1; i < k; i++)   /* (in order) */
         for (int j = i; j > 0 && list[j - 1] > list[j]; j--) { int t = list[j]; list[j] = list[j - 1]; list[j - 1] = t; }
     if (!k) { snprintf(out, n, "no colors"); return; }
@@ -932,9 +1224,9 @@ static void card(const ModMenu *m, int i, char *v, unsigned n) {
     const ModInfo *x = &m->l->mods[i];
     char name[96], sub[200], colors[64];
     mod_ascii(x->name, name, sizeof name);
-    int warn = x->conflicts || x->high_colors || x->has_stream || x->gameplay || m->norm[i] == NORM_PENDING;
+    int warn = x->conflicts || x->high_colors || x->has_stream || x->gameplay || m->norm[i] == NORM_PENDING;   /* (conflicts: not the overlap's) */
     if (x->fighter[0] && x->colors) {
-        colors_text(x, m->moving && i == m->sel ? m->delta : 0, colors, sizeof colors);
+        colors_text(m, x, colors, sizeof colors);
         snprintf(sub, sizeof sub, "%s%s - %s", mod_fighter_name(x->fighter), x->fighters > 1 ? " and others" : "", colors);
     } else if (x->description[0]) mod_ascii(x->description, sub, sizeof sub);
     else snprintf(sub, sizeof sub, "%d file%s", x->files, x->files == 1 ? "" : "s");
@@ -947,14 +1239,68 @@ static void card(const ModMenu *m, int i, char *v, unsigned n) {
     /* its icon: the mod's own stock icon of its first color as loaded, else the game's */
     char icon[600] = "";
     if (x->fighter[0] && x->colors) {
-        int dest = mod_color_to(x, __builtin_ctz(x->colors)) + (m->moving && i == m->sel ? m->delta : 0);
-        if (dest >= 0 && dest < MOD_COLORS && !mod_picture(m, x, 2, dest, icon, sizeof icon))
+        int first = __builtin_ctz(x->colors), dest = view_to(m, x, first);
+        if (dest >= 0 && dest < MOD_COLORS && !mod_picture(m, x, 2, mod_color_to(x, first), icon, sizeof icon))
             snprintf(icon, sizeof icon, "arc:ui/replace/chara/chara_2/chara_2_%s_%02d.bntx", pic_name(x->fighter), dest);
     }
-    /* '\17', then: enabled (E/D), a warning (!), being moved (>), the fighter's initial; '\t', the
-     * name, '\t', the line under it, '\t', the tag, '\t', its icon's key (none: the initial) */
-    snprintf(v, n, "\17%c%c%c%s\t%s\t%s\t%s\t%s", x->enabled ? 'E' : 'D', warn ? '!' : ' ', m->moving && i == m->sel ? '>' : ' ', initials, name, sub,
-             x->enabled ? "Enabled" : "Disabled", icon);
+    /* '\17', then: enabled (E/D), a warning (!), a skin over another (o), being moved (>), its accordion
+     * (+ closed, - open, ' ' none), the fighter's initial; '\t', the name, '\t', the line under it, '\t',
+     * the tag, '\t', its icon's key (none: the initial), '\t', its colors in the accordion (0 none) */
+    int acc = several(x);
+    snprintf(v, n, "\17%c%c%c%c%c%s\t%s\t%s\t%s\t%s\t%d", x->enabled ? 'E' : 'D', warn ? '!' : ' ', x->overlap ? 'o' : ' ',
+             m->moving == MOVING_MOD && i == m->sel ? '>' : ' ', !acc ? ' ' : m->open == i ? '-' : '+', initials, name, sub,
+             x->enabled ? "Enabled" : "Disabled", icon, acc ? __builtin_popcount(x->all_colors) : 0);
+}
+
+/* What its colors get from each other (mod_color_plan): per color, how many; the reference; the kinds of
+ * files of its colors with no skin ("championbelt, rope", "boss") into deps */
+static int plan_counts(const ModMenu *m, const ModInfo *x, int got[MOD_COLORS], int *shared, int *ref, char *deps, unsigned dn) {
+    ModColorFile *v;
+    int n = mod_color_plan(m->l, x, &v, ref);
+    memset(got, 0, sizeof(int) * MOD_COLORS);
+    *shared = 0;
+    if (deps) deps[0] = 0;
+    unsigned o = 0;
+    for (int i = 0; i < n; i++) {
+        got[v[i].color]++;
+        int again = 0;   /* (its reference's files, each once) */
+        for (int j = 0; j < i && !again; j++) again = !v[j].dep && v[j].src == v[i].src;
+        *shared += !v[i].dep && !again;
+        if (!v[i].dep || !deps) continue;
+        const char *p = x->paths[v[i].src], *part = "other files";
+        char buf[48];
+        size_t fl = strlen(x->fighter);
+        if (!strncmp(p, "boss/", 5)) part = "boss";
+        else if (!strncmp(p, "fighter/", 8) && !strncmp(p + 8, x->fighter, fl) && !strncmp(p + 8 + fl, "/model/", 7)) {
+            const char *a = p + 15 + fl, *e = strchr(a, '/');
+            snprintf(buf, sizeof buf, "%.*s", e ? (int)(e - a) : 0, a);
+            part = buf;
+        }
+        if (!strstr(deps, part) && o + strlen(part) + 3 < dn) o += (unsigned)snprintf(deps + o, dn - o, "%s%s", o ? ", " : "", part);
+    }
+    mod_color_plan_free(v, n);
+    return n;
+}
+
+/* A row of a pack's accordion, its own color c: '\25', then on or off (E/D), a skin over another there
+ * (o), being moved (>); '\t' "Color N" (its own color), '\t' the line beside it ("in slot M" moved: where it
+ * loads, or would while moved; "left out" off; how many files it gets), '\t' the tag (On/Off), '\t' its
+ * icon's key */
+static void color_row(const ModMenu *m, int i, int c, char *v, unsigned n) {
+    const ModInfo *x = &m->l->mods[i];
+    int off = !!(x->off & 1u << c), at = off ? c : view_to(m, x, c);
+    if (at < 0 || at >= MOD_COLORS) at = row_color(x, c);
+    int over = !off && x->enabled && skin_at(m->l, i, at) >= 0;
+    char sub[64] = "", icon[600] = "";
+    int got[MOD_COLORS], shared, ref;
+    plan_counts(m, x, got, &shared, &ref, NULL, 0);
+    if (off) snprintf(sub, sizeof sub, "left out");
+    else if (at != c) snprintf(sub, sizeof sub, "in slot %d%s", at + 1, got[c] ? " - " : "");   /* (moved: where it loads) */
+    if (!off && got[c]) snprintf(sub + strlen(sub), sizeof sub - strlen(sub), "gets %d file%s", got[c], got[c] == 1 ? "" : "s");
+    if (!mod_picture(m, x, 2, mod_color_to(x, c), icon, sizeof icon))
+        snprintf(icon, sizeof icon, "arc:ui/replace/chara/chara_2/chara_2_%s_%02d.bntx", pic_name(x->fighter), at);
+    snprintf(v, n, "\25%c%c%c\tColor %d\t%s\t%s\t%s", off ? 'D' : 'E', over ? 'o' : ' ', m->moving == MOVING_COLOR && i == m->sel && c == m->slot_at ? '>' : ' ',
+             c + 1, sub, off ? "Off" : "On", icon);
 }
 
 /* The preview (mod-preview): the game's portrait of the color shown and the mod's (its chara_3 of that
@@ -964,14 +1310,14 @@ static void preview_field(const ModMenu *m, const ModInfo *x, char *out, unsigne
     int list[MOD_COLORS], k = x->fighter[0] && x->fighters == 1 ? dest_list(x, list) : 0;
     out[0] = 0;
     if (!k) return;
-    int at = m->preview < 0 ? 0 : m->preview >= k ? k - 1 : m->preview;
-    int dest = list[at] + (m->moving ? m->delta : 0);
+    int src = list[0], dest = list[0] + (m->moving == MOVING_MOD ? m->delta : 0);   /* (its card: its first color) */
+    if (m->moving == MOVING_COLOR) src = mod_color_to(x, m->slot_at), dest = m->slot_to;   /* (the color moved alone) */
+    else if (m->sel_c >= 0 && x->all_colors & 1u << m->sel_c) src = mod_color_to(x, m->sel_c), dest = row_color(x, m->sel_c);   /* (its row's) */
     if (dest < 0 || dest >= MOD_COLORS) return;
     char mine[600] = "", caption[96];
-    int has = mod_picture(m, x, 3, list[at], mine, sizeof mine);
+    int has = mod_picture(m, x, 3, src, mine, sizeof mine);
     if (!has && x->preview[0]) snprintf(mine, sizeof mine, "file:%s/%s/%s", m->l->root, x->dir, x->preview), has = 1;   /* (its preview.png instead) */
-    if (k > 1) snprintf(caption, sizeof caption, "%s - color %d (%d/%d)", mod_fighter_name(x->fighter), dest + 1, at + 1, k);
-    else snprintf(caption, sizeof caption, "%s - color %d", mod_fighter_name(x->fighter), dest + 1);
+    snprintf(caption, sizeof caption, "%s - color %d", mod_fighter_name(x->fighter), dest + 1);
     snprintf(out, n, "arc:ui/replace/chara/chara_3/chara_3_%s_%02d.bntx|%s|%s|%s", pic_name(x->fighter), dest, mine, has ? "" : "No portrait", caption);
 }
 
@@ -999,7 +1345,7 @@ static void detail(const ModMenu *m, const char *const keys[7], char *v, unsigne
     snprintf(meta, sizeof meta, "%s%s%s%s%s", *a ? "Author: " : "", a, *a && *ver ? "     " : "", *ver ? "Version: " : "", ver);
     what_text(x, what, sizeof what);
     if (x->fighter[0] && x->colors) {
-        colors_text(x, m->moving ? m->delta : 0, colors, sizeof colors);
+        colors_text(m, x, colors, sizeof colors);
         snprintf(change, sizeof change, "%s%s - %s - %s", mod_fighter_name(x->fighter), x->fighters > 1 ? " and others" : "", colors, what);
     } else snprintf(change, sizeof change, "%s (%d file%s)", *what ? what : "nothing", x->files, x->files == 1 ? "" : "s");
     unsigned o = 0;
@@ -1010,6 +1356,26 @@ static void detail(const ModMenu *m, const char *const keys[7], char *v, unsigne
     if (x->conflicts) {
         mod_ascii(x->conflict_with, other, sizeof other);
         NOTE("!%d file%s also in %s: the first in alphabetical order is used", x->conflicts, x->conflicts == 1 ? "" : "s", other);
+    }
+    if (x->overlap) {   /* (a skin over another: which one the game shows, the first in order) */
+        char where[48], shown[96];
+        mask_text(x->overlap, where, sizeof where);
+        where[0] = 'C';
+        int w = skin_at(m->l, m->sel, __builtin_ctz(x->overlap));
+        mod_ascii(x->overlap_with, other, sizeof other);
+        mod_ascii(w >= 0 && w < m->sel ? m->l->mods[w].name : x->name, shown, sizeof shown);
+        NOTE("o%s shared with %s: the game shows %s", where, other, shown);
+    }
+    if (x->fighters == 1 && x->fighter[0]) {   /* (each of its colors whole: mod-self-contained-colors) */
+        int got[MOD_COLORS], shared, ref;
+        char deps[120], dc[48];
+        if (plan_counts(m, x, got, &shared, &ref, deps, sizeof deps)) {
+            if (shared) NOTE("-Each color loads whole: %d file%s of its color %d go with its other colors", shared, shared == 1 ? "" : "s", ref + 1);
+            if (*deps) {
+                mask_text(x->dep_colors, dc, sizeof dc);
+                NOTE("-Its %s (%s) go with each of its colors", deps, dc);
+            }
+        }
     }
     if (x->high_colors) NOTE("!New colors (c08 and up) are not supported yet: those files are left out");
     if (x->has_stream) NOTE("!Music (stream:) is not supported yet");
@@ -1024,10 +1390,22 @@ static void detail(const ModMenu *m, const char *const keys[7], char *v, unsigne
                                       : "-Not shared: who joins your room does not get it");
     if (x->fighter[0] && x->fighters == 1 && mod_fighter_varied(x->fighter))
         NOTE("-%s's colors are different characters: moved, its voice or effects may not match", mod_fighter_name(x->fighter));
-    if (m->moving) {
-        int occ = mod_occupant(m->l, m->sel, m->delta);
-        if (occ >= 0) { mod_ascii(m->l->mods[occ].name, other, sizeof other); NOTE("-%s is there: it takes this one's place", other); }
+    if ((m->moving == MOVING_MOD && m->delta) || (m->moving == MOVING_COLOR && m->slot_to != mod_color_to(x, m->slot_at))) {
+        unsigned want = 0;   /* (the other skins where it goes: placing it asks about each) */
+        if (m->moving == MOVING_COLOR) want = 1u << m->slot_to;
+        else for (int c = 0; c < MOD_COLORS; c++) if (x->colors & 1u << c) { int t = view_to(m, x, c); if (t >= 0 && t < MOD_COLORS) want |= 1u << t; }
+        int who[PLACE_MAX];
+        unsigned where[PLACE_MAX];
+        int k = mod_occupants(m->l, m->sel, want, who, where, PLACE_MAX);
+        for (int j = 0; j < k && j < 2; j++) {
+            char cs[48];
+            mask_text(where[j], cs, sizeof cs);
+            mod_ascii(m->l->mods[who[j]].name, other, sizeof other);
+            NOTE("o%s loads in %s: placing it here asks what to do with it", other, cs);
+        }
     }
+    if (!m->moving && several(x) && m->open != m->sel)
+        NOTE("-%d colors: right shows them, each one on its own row (on, off, moved alone)", __builtin_popcount(x->all_colors));
     if (x->off) {
         int k = 0;
         for (int c = 0; c < MOD_COLORS; c++) k += !!(x->off & 1u << c);
@@ -1053,10 +1431,12 @@ static void detail(const ModMenu *m, const char *const keys[7], char *v, unsigne
         }
     }
 #undef NOTE
-    if (m->moving && x->all_colors & (x->all_colors - 1))   /* (several colors: one can be left out) */
-        snprintf(acts, sizeof acts, "%s=place it here\t%s=cancel\t%s=%s color %d", keys[0], keys[4], keys[1],
-                 x->off & 1u << m->slot_at ? "take back" : "leave out", m->slot_at + 1);
+    if (m->moving == MOVING_COLOR)   /* (one of its colors alone) */
+        snprintf(acts, sizeof acts, "%s=place color %d here\t%s=cancel", keys[0], m->slot_at + 1, keys[4]);
     else if (m->moving) snprintf(acts, sizeof acts, "%s=place it here\t%s=cancel", keys[0], keys[4]);
+    else if (m->sel_c >= 0)   /* (its color's row: that color; deleting is the mod's) */
+        snprintf(acts, sizeof acts, "%s=Turn color %d %s\t%s=Move this color\t%s=Delete", keys[0], m->sel_c + 1, x->off & 1u << m->sel_c ? "on" : "off",
+                 keys[2], keys[1]);
     else snprintf(acts, sizeof acts, "%s=%s\t%s=Move\t%s=%s\t%s=Delete%s%s%s", keys[0], x->enabled ? "Disable" : "Enable", keys[2], keys[5],
                   x->no_share ? "Share" : "Don't share", keys[1], ns != NORM_NONE ? "\t" : "", ns != NORM_NONE ? keys[6] : "", ns != NORM_NONE ? "=Check" : "");
     char preview[1400];
@@ -1100,7 +1480,7 @@ static const char *page_fighter(const ModMenu *m) {
 /* The page's colors ('\24'): the fighter's name '|' eight letters - M the selected mod's, o another
  * enabled mod's, s two or more others', W the selected one's and another's, . none - '|' 1 while
  * moving '|' the name its icons go by (chara_2_<it>_0X) '|' then eight: each color's icon brought by a
- * mod there ("file:<path>"), or nothing (the game's) */
+ * mod there ("file:<path>"), or nothing (the game's); then, while it moves, the transitions' field (below) */
 static void colors_row(const ModMenu *m, char *v, unsigned n) {
     const char *f = page_fighter(m);
     const ModInfo *x = !m->on_button && m->sel >= 0 && m->sel < m->l->n ? &m->l->mods[m->sel] : NULL;
@@ -1109,7 +1489,7 @@ static void colors_row(const ModMenu *m, char *v, unsigned n) {
     if (x && x->fighters == 1 && !strcmp(x->fighter, f))
         for (int c = 0; c < MOD_COLORS; c++)
             if (x->colors & 1u << c) {
-                int to = mod_color_to(x, c) + (m->moving ? m->delta : 0);
+                int to = view_to(m, x, c);
                 if (to >= 0 && to < MOD_COLORS) mine |= 1u << to;
             }
     for (int k = 0; k < m->l->n; k++) {
@@ -1122,13 +1502,14 @@ static void colors_row(const ModMenu *m, char *v, unsigned n) {
     for (int c = 0; c < MOD_COLORS; c++)
         row[c] = mine & 1u << c ? (others[c] ? 'W' : 'M') : others[c] > 1 ? 's' : others[c] ? 'o' : '.';
     row[MOD_COLORS] = 0;
-    int cursor = -1;   /* (while moving a mod of several colors: the one up/down chose, where it is) */
+    int cursor = -1;   /* (a pack's color: its row's, or the one moved alone, where it is) */
     if (x && x->fighters == 1 && !strcmp(x->fighter, f)) {
         for (int c = 0; c < MOD_COLORS; c++)   /* (its colors left out: x where they are, if nothing of its is there) */
             if (x->off & 1u << c && row[c] != 'M' && row[c] != 'W') row[c] = 'x';
-        if (m->moving && x->all_colors & (x->all_colors - 1) && x->all_colors & 1u << m->slot_at) {
-            cursor = x->off & 1u << m->slot_at ? m->slot_at : mod_color_to(x, m->slot_at) + m->delta;
-            if (cursor >= MOD_COLORS) cursor = -1;
+        int at = m->moving == MOVING_COLOR ? m->slot_at : m->moving ? -1 : m->sel_c;
+        if (at >= 0 && x->all_colors & 1u << at) {
+            cursor = x->off & 1u << at ? at : view_to(m, x, at);
+            if (cursor < 0 || cursor >= MOD_COLORS) cursor = -1;
         }
     }
     unsigned o = (unsigned)snprintf(v, n, "\24%s|%s|%d", mod_fighter_name(f), row, m->moving);
@@ -1136,12 +1517,32 @@ static void colors_row(const ModMenu *m, char *v, unsigned n) {
     o += (unsigned)snprintf(v + o, n - o, "|%s", pic_name(f));
     for (int c = 0; c < MOD_COLORS && o < n; c++) {   /* each color's icon: an enabled mod's own there (the selected one's first) */
         char key[600] = "";
-        if (x && x->fighters == 1 && !strcmp(x->fighter, f) && !m->moving) mod_picture(m, x, 2, c, key, sizeof key);
+        /* (only a mod that loads there: one of its colors off, or moved away, leaves its icon to the next) */
+        if (x && x->fighters == 1 && !strcmp(x->fighter, f) && !m->moving && dest_colors(x) & 1u << c) mod_picture(m, x, 2, c, key, sizeof key);
         for (int k = 0; k < m->l->n && !key[0]; k++) {
             const ModInfo *y = &m->l->mods[k];
-            if (y->enabled && y->fighters == 1 && !strcmp(y->fighter, f) && (y != x || !m->moving)) mod_picture(m, y, 2, c, key, sizeof key);
+            if (y->enabled && y->fighters == 1 && !strcmp(y->fighter, f) && (y != x || !m->moving) && dest_colors(y) & 1u << c)
+                mod_picture(m, y, 2, c, key, sizeof key);
         }
         o += (unsigned)snprintf(v + o, n - o, "|%s", key);
+    }
+    /* the transitions (D9), while there is one: "|~<ghosts>" (the colors it loads now that none of its boxes
+     * shows while it is moved: a mask, 2 hex digits), then a box of the selected mod's each, " <target>,<x as
+     * drawn>,<lift>,<dim>,<flash>" (0-1) */
+    if (x && x->fighters == 1 && !strcmp(x->fighter, f) && m->anim_sel == m->sel) {
+        unsigned ghost = 0;
+        if (m->moving)
+            for (int c = 0; c < MOD_COLORS; c++)
+                if (x->colors & 1u << c) { int p = mod_color_to(x, c); if (p >= 0 && p < MOD_COLORS && !(mine & 1u << p)) ghost |= 1u << p; }
+        if (ghost || m->anim_lift > 0 || m->anim_flash > 0 || m->anim_t < ANIM_SLIDE) {
+            o += (unsigned)snprintf(v + o, n - o, "|~%02x", ghost);
+            for (int c = 0; c < MOD_COLORS && o < n; c++) {
+                if (m->anim_to[c] < 0) continue;
+                float lift = c == m->anim_lift_c ? m->anim_lift : 0, dim = c == m->anim_lift_c ? 0 : m->anim_lift;
+                float flash = m->anim_flash_mask & 1u << c ? m->anim_flash / ANIM_FLASH : 0;
+                o += (unsigned)snprintf(v + o, n - o, " %d,%.2f,%.2f,%.2f,%.2f", m->anim_to[c], m->anim_x[c], lift, dim, flash);
+            }
+        }
     }
 }
 
@@ -1151,8 +1552,9 @@ void mod_menu_row(const ModMenu *m, int row, const char *const keys[7], char *la
     if (!on_page(m)) { if (row == 0) grid_row(m, value, vn); return; }
     if (row == detail_row(m)) { if (host_of(m)) host_detail(m, keys, value, vn); else detail(m, keys, value, vn); return; }
     if (row < colors_rows(m)) { colors_row(m, value, vn); return; }
-    int item = card_item(m, row);
+    int c, item = card_item(m, row, &c);
     if (item >= m->l->n) { host_card(m, item - m->l->n, value, vn); return; }
+    if (item >= 0 && c >= 0) { color_row(m, item, c, value, vn); return; }
     if (item >= 0) { card(m, item, value, vn); return; }
     if (row != colors_rows(m)) return;
     if (m->l->off) snprintf(value, vn, "\3Mods are off (SSBU_MODS=0)");
@@ -1170,7 +1572,8 @@ static void suspect_where(const Recovery *r, char *out, unsigned n) {
 
 static void recovery_text(const ModMenu *m, char *out, unsigned n) {
     const Recovery *r = &m->rec;
-    static const char *const TITLE[] = {"Safe mode", "The game did not start", "The game crashed", "The game stopped", "The game froze"};
+    static const char *const TITLE[] = {"Safe mode", "The game did not start", "The game crashed", "The game stopped", "The game froze",
+                                        "The game stayed loading"};
     char name[64], where[64], text[700], buttons[300];
     mod_ascii(r->suspect, name, sizeof name);
     if (strlen(name) > 28) strcpy(name + 25, "...");
@@ -1179,7 +1582,8 @@ static void recovery_text(const ModMenu *m, char *out, unsigned n) {
     if (!r->failed) o = (unsigned)snprintf(text, sizeof text, "Starting without mods this time is chosen. Your mods stay as they are.");
     else {
         o = (unsigned)snprintf(text, sizeof text, "%s%s with mods. ", r->failed == REC_UNCLEAN ? (r->was_running ? "Last time the game closed unexpectedly" : "Last time the game did not finish starting")
-                                                                  : r->failed == REC_FROZEN ? "Last time the game froze" : "Last time the game crashed",
+                                                                  : r->failed == REC_FROZEN ? "Last time the game froze"
+                                                                  : r->failed == REC_STUCK ? "Last time the game stayed on its loading screen" : "Last time the game crashed",
                                  r->was_running && r->failed != REC_UNCLEAN ? " while playing" : "");
         if (r->suspect[0] && !r->suspect_new) o += (unsigned)snprintf(text + o, sizeof text - o, "It was loading %s%s%s%s: the likely cause.", name, where[0] ? " (" : "", where, where[0] ? ")" : "");
         else if (r->suspect_new && r->nnews == 1) o += (unsigned)snprintf(text + o, sizeof text - o, "No mod file was being loaded; %s is new since the last start that worked.", name);
@@ -1202,6 +1606,46 @@ static void recovery_text(const ModMenu *m, char *out, unsigned n) {
     snprintf(out, n, "%s	%s	%s", TITLE[r->failed], text, buttons);
 }
 
+/* The placement's question: '\1' first in its title (the overlap's icon, not the warning's) */
+static void place_text(const ModMenu *m, char *out, unsigned n) {
+    int i = mod_find(m->l, m->pend_key), o = m->place_at < m->place_n ? mod_find(m->l, m->place_key[m->place_at]) : -1;
+    if (i < 0 || o < 0) { snprintf(out, n, "\1Place it\t\tCancel"); return; }
+    const ModInfo *x = &m->l->mods[i], *y = &m->l->mods[o];
+    char me[64], it[64], colors[48], text[600], buttons[300];
+    unsigned where = m->place_where[m->place_at];
+    mod_ascii(x->name, me, sizeof me);
+    mod_ascii(y->name, it, sizeof it);
+    if (strlen(me) > 28) strcpy(me + 25, "...");
+    if (strlen(it) > 28) strcpy(it + 25, "...");
+    mask_text(where, colors, sizeof colors);
+    unsigned t = (unsigned)snprintf(text, sizeof text, "%s already loads in %s, where you are placing %s.", it, colors, me);
+    unsigned b = 0;
+    for (int k = 0; k < m->nplace_opts && b < sizeof buttons; k++) {
+        const char *sep = k ? "|" : "";
+        switch (m->place_opts[k]) {
+        case PLACE_OPT_LEAVE_OUT:
+            b += (unsigned)snprintf(buttons + b, sizeof buttons - b, "%sLeave out %s's %s", sep, it, colors);
+            if (mod_has_shared_files(y) && t < sizeof text)
+                t += (unsigned)snprintf(text + t, sizeof text - t, " Leaving a color out also stops %s's shared %s files (no color) from loading, in all its colors.",
+                                        it, mod_fighter_name(y->fighter));
+            break;
+        case PLACE_OPT_DISABLE:
+            b += (unsigned)snprintf(buttons + b, sizeof buttons - b, "%sDisable %s", sep, it);
+            if (t < sizeof text) t += (unsigned)snprintf(text + t, sizeof text - t, " It is its only color: leaving it out is disabling it.");
+            break;
+        case PLACE_OPT_SWAP: {
+            int from = m->pend_color ? mod_color_to(x, m->pend_c) : __builtin_ctz(dest_colors(x));
+            b += (unsigned)snprintf(buttons + b, sizeof buttons - b, "%sSwap: %s to color %d", sep, it, from + 1);
+            break;
+        }
+        case PLACE_OPT_ANYWAY: b += (unsigned)snprintf(buttons + b, sizeof buttons - b, "%sPlace anyway (both there)", sep); break;
+        default: b += (unsigned)snprintf(buttons + b, sizeof buttons - b, "%sCancel", sep); break;
+        }
+    }
+    colors[0] = 'C';
+    snprintf(out, n, "\1%s is taken\t%s\t%s", colors, text, buttons);
+}
+
 void mod_menu_dialog_text(const ModMenu *m, char *out, unsigned n) {
     char name[96];
     if (m->dialog == 2) { recovery_text(m, out, n); return; }
@@ -1214,6 +1658,7 @@ void mod_menu_dialog_text(const ModMenu *m, char *out, unsigned n) {
         }
         return;
     }
+    if (m->dialog == 4) { place_text(m, out, n); return; }
     if (host_of(m)) {
         mod_ascii(host_of(m)->name, name, sizeof name);
         snprintf(out, n, "Delete room mods\tDelete the mods kept from %s's room? They are downloaded again if you join it and agree.\tCancel|Delete", name);

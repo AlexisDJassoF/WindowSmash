@@ -84,6 +84,10 @@ int main(int argc, char **argv) {
     for (char *c = room0; *c; c++) if (*c == '|') *c = '/';   /* (the parts of its line: '/' here, '|' being the output's) */
     printf("page=%d|pages=%d|refreshes=%d|room0=%s|", m.page + 1, net_menu_pages(&m), refreshes, room0);
     printf("mods=%s|", net_menu_visible(&m, NROW_MODS) ? v[NROW_MODS] + (v[NROW_MODS][0] == 3) : "(hidden)");
+    printf("size_on=%s|size=%s|rate_on=%s|rate=%s|size_limit=%d|room_mods_size=%ld|rate_limit=%d|size_sel=%d|rate_sel=%d|",
+           net_menu_visible(&m, NROW_SIZE_ON) ? v[NROW_SIZE_ON] : "(hidden)", net_menu_visible(&m, NROW_SIZE) ? v[NROW_SIZE] : "(hidden)",
+           net_menu_visible(&m, NROW_RATE_ON) ? v[NROW_RATE_ON] : "(hidden)", net_menu_visible(&m, NROW_RATE) ? v[NROW_RATE] : "(hidden)",
+           m.s.size_limit, m.s.room_mods_size, m.s.rate_limit, net_menu_selectable(&m, NROW_SIZE), net_menu_selectable(&m, NROW_RATE));
     printf("kind=%d|auto=%d|choices=%d|plays=%d|row=%s|mode=%s|name=%s|room=%s|port=%s|host=%s|addrs=%s|router=%s|lan=%s|tip=%s|launched=%s|text=%d|recent=%d|"
            "HOST=%s|RELAY=%s|ROOM=%s|PORT=%s|NAME=%s|LAN=%s|MENU_MODE=%s|"
            "share_mods=%d|room_mods=%d|room_mods_mode=%d|room_mods_rate=%ld|host_id=%s\n",

@@ -75,6 +75,7 @@ int mod_recovery_read(const char *dir, Recovery *r) {
     remove(file);
     if (!strcmp(state, "crashed")) r->failed = !strcmp(kind, "fatal") ? REC_FATAL : REC_CRASH;
     else if (!strcmp(state, "frozen")) r->failed = REC_FROZEN;
+    else if (!strcmp(state, "stuck") || (!strcmp(state, "starting") && !strcmp(kind, "stuck"))) r->failed = REC_STUCK;   /* (closed, or killed, on its loading screen) */
     else if (!strcmp(state, "starting")) r->failed = REC_UNCLEAN;
     else if (!strcmp(state, "running")) r->failed = REC_UNCLEAN, r->was_running = 1;   /* (closed without a word: killed) */
     else return 0;
@@ -115,6 +116,7 @@ static struct {
     RecoveryMod mods[REC_MODS];
     int nmods;
     int running;
+    int stuck;                      /* REC_STUCK_S of frames and never started */
 } S;
 
 static const char *volatile ring_mod[RING], *volatile ring_path[RING];
@@ -255,9 +257,25 @@ void mod_recovery_failed(int kind) {
     write_session(kind == REC_FROZEN ? "frozen" : "crashed", kind == REC_FATAL ? "fatal" : kind == REC_FROZEN ? "frozen" : "crash", 1);
 }
 
+int mod_recovery_progress(const char *dir, int s, uint64_t textures) {
+    if (!S.on || S.running) return 0;
+    if (s >= REC_STARTED_S && textures >= REC_STARTED_TEXTURES) { mod_recovery_running(dir); return 1; }
+    if (s >= REC_STUCK_S && !S.stuck) {
+        S.stuck = 1;
+        write_session("starting", "stuck", 1);
+        return 2;
+    }
+    return 0;
+}
+
 void mod_recovery_end(const char *dir) {
     (void)dir;
     if (!S.on) return;
+    if (S.stuck && !S.running) {   /* (closed on its loading screen: not a normal close - the next start recovers) */
+        write_session("stuck", "stuck", 1);
+        S.on = 0;
+        return;
+    }
     remove(S.file);
     S.on = 0;
 }
@@ -291,7 +309,8 @@ Recovery *mod_recovery_state(void) {
         state_read = 1;
         char dir[1100];
         if (mod_recovery_read(mod_recovery_dir(dir, sizeof dir), &state)) {
-            static const char *const KIND[] = {"", "did not start (closed or killed)", "crashed", "stopped (fatal error)", "froze"};
+            static const char *const KIND[] = {"", "did not start (closed or killed)", "crashed", "stopped (fatal error)", "froze",
+                                               "stayed on its loading screen"};
             fprintf(stderr, "[mods] the last session with mods %s%s; suspect: %s\n", KIND[state.failed], state.was_running ? " while playing" : "",
                     state.suspect[0] ? state.suspect : state.suspect_new ? "the new mods" : "none (probably not the mods)");
         }
@@ -349,13 +368,18 @@ int mod_recovery_session(const ModArcFile *files, int n) {
     return 1;
 }
 
-void mod_recovery_frames(int presenting_for_s) {
-    static int done;
-    if (done || presenting_for_s < 20 || !S.on) return;
-    done = 1;
+void mod_recovery_frames(int presenting_for_s, uint64_t textures) {
+    if (!S.on || S.running || presenting_for_s < REC_STARTED_S) return;
     char dir[1100];
-    mod_recovery_running(mod_recovery_dir(dir, sizeof dir));
-    fprintf(stderr, "[mods] 20 s of frames: these mods work (cache/mods/last_good.txt)\n");
+    int r = mod_recovery_progress(mod_recovery_dir(dir, sizeof dir), presenting_for_s, textures);
+    if (r == 1) fprintf(stderr, "[mods] %d s of frames and the menus loaded (%llu textures): these mods work (cache/mods/last_good.txt)\n",
+                        presenting_for_s, (unsigned long long)textures);
+    if (r == 2) {
+        unsigned h = ring_head;
+        const char *m = h ? ring_mod[(h - 1) % RING] : NULL;
+        fprintf(stderr, "[mods] %d s of frames and the game is still loading (%llu textures): if it stays so, close it - the next start "
+                        "offers to disable %s\n", presenting_for_s, (unsigned long long)textures, m ? m : "the new mods");
+    }
 }
 
 static volatile int frozen;

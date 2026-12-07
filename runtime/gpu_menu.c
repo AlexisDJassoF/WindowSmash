@@ -611,7 +611,7 @@ void menu_run(void) {
         page = P_MODS;
     }
     unsigned long long mods_opened = mods_print(&ml);
-    static MenuRect mrects[MOD_MAX + MENU_HOSTS + 3];
+    static MenuRect mrects[MENU_MAX_ROWS + 1];
     float mvalue_x = 0;
     time_t mods_seen = 0;   /* the folder's time when it was read */
     double mods_checked = 0;
@@ -769,6 +769,7 @@ void menu_run(void) {
             float ax, ay;
             mod_menu_stick(menu_axes_game[0], menu_axes_game[1], pm.s.deadzone_left, &ax, &ay);
             if (menu_stick_free && (ax || ay)) { m.touched = 1; mod_menu_cursor(&mm, ax, ay, (float)dt); }
+            if (page == P_MODS) mod_menu_tick(&mm, (float)dt);   /* (the colors row's transitions: each frame, before its rows) */
         }
         /* the footer, for overlay_build_menu: '\t' between hints, "key=what" a key's, '#' a countdown's fraction */
         char footer[320], tabs[80];
@@ -809,9 +810,9 @@ void menu_run(void) {
             mod_keys(&del, &mv, &folder, &share);
             const char *keys[7] = {accept, del, mv, folder, back, share, review_key()};
             int rows = mod_menu_rows(&mm);
-            static char mlabels[MOD_MAX + MENU_HOSTS + 3][40], mvalues[MOD_MAX + MENU_HOSTS + 2][2048], mdetail[4096];
-            const char *labels[MOD_MAX + MENU_HOSTS + 3], *vp[MOD_MAX + MENU_HOSTS + 3];
-            int shown[MOD_MAX + MENU_HOSTS + 3];
+            static char mlabels[MENU_MAX_ROWS + 1][40], mvalues[MENU_MAX_ROWS + 1][2048], mdetail[4096];
+            const char *labels[MENU_MAX_ROWS + 1], *vp[MENU_MAX_ROWS + 1];
+            int shown[MENU_MAX_ROWS + 1];
             for (int r = 0; r < rows; r++) {
                 int big = r == rows - 2;   /* (the detail, or the grid) */
                 mod_menu_row(&mm, r, keys, mlabels[r], sizeof mlabels[r], big ? mdetail : mvalues[r], big ? sizeof mdetail : sizeof mvalues[r]);
@@ -820,13 +821,17 @@ void menu_run(void) {
                 shown[r] = 1;
             }
             int grid = mod_menu_grid(&mm);
-            char to_grid[40] = "";   /* (a tile's page: back to the grid) */
-            if (!grid) snprintf(to_grid, sizeof to_grid, "\t%s=grid", back);
+            char to_grid[80] = "";   /* (a tile's page: back to the grid; a pack's colors shown or hidden) */
+            int acc = mod_menu_accordion(&mm);
+            if (acc) snprintf(to_grid, sizeof to_grid, "\t%s=%s", menu_device == MENU_KEYS ? (acc == 1 ? "Right" : "Left") : (acc == 1 ? "D-pad Right" : "D-pad Left"),
+                              acc == 1 ? "show its colors" : "hide its colors");
+            if (!grid) snprintf(to_grid + strlen(to_grid), sizeof to_grid - strlen(to_grid), "\t%s=grid", back);
             if (mm.dialog == 2) snprintf(footer, sizeof footer, "%s=choose\t%s=ignore", accept, back);
             else if (mm.dialog == 3) snprintf(footer, sizeof footer, "%s=choose\t%s=as %s, this time", accept, back, mm.norm_summary ? "they are" : "it is");
             else if (mm.dialog) snprintf(footer, sizeof footer, "%s=choose\t%s=cancel", accept, back);
-            else if (mm.moving) snprintf(footer, sizeof footer, "%s=choose the color\t%s=one of its colors\t%s=leave out / take back\t%s=place it\t%s=cancel",
-                                         menu_device == MENU_KEYS ? "< >" : "D-pad", menu_device == MENU_KEYS ? "Up Down" : "Up/Down", del, accept, back);
+            else if (mm.moving == MOVING_COLOR)   /* (one of its colors alone) */
+                snprintf(footer, sizeof footer, "%s=choose where this color goes\t%s=place it\t%s=cancel", menu_device == MENU_KEYS ? "< >" : "D-pad", accept, back);
+            else if (mm.moving) snprintf(footer, sizeof footer, "%s=choose the color\t%s=place it\t%s=cancel", menu_device == MENU_KEYS ? "< >" : "D-pad", accept, back);
             else if (mm.note[0]) snprintf(footer, sizeof footer, "%s\t%s=open the folder%s\t%s=play", mm.note, folder, to_grid, start);
             else if (grid && m.touched)
                 snprintf(footer, sizeof footer, "%s%s=open\t%s=open the folder\t%s=play", menu_device == MENU_KEYS ? "" : "Stick=move\t", accept, folder, start);

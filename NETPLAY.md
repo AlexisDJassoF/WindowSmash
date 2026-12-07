@@ -216,6 +216,13 @@ A host with fixed mods sends a newer list than earlier versions of the game can 
 | `room_mods_mode` | `mirror` (default), `overlay` | The mode the dialog opens with (and `always` uses). |
 | `share_mods` | `on` (default), `off` | When you host: give your mods' files. With `off`, only the names of your gameplay mods are told, so others know. |
 | `room_mods_rate` | `4M` (default), `512K`... | When you host: how fast you give them, at most. Nothing is given while you are in a fight, so the download never lags a match. |
+| `room_mods_rate_limit` | `on` (default), `off` | When you host: `off` gives them as fast as the network goes (`room_mods_rate` is kept, unused). |
+| `room_mods_limit` | `on` (default), `off` | When you host: `off` announces every shared mod, whatever their size in all. |
+| `room_mods_size` | `4G` (default), `16G`... | When you host, with the limit on: the most your shared mods take in all. The ones past it, in alphabetical order, aren't announced. |
+
+The Network page (host) has the same four: **Mods size limit** and **Mods speed limit** switch between Limited and
+No limit (< > or A), and **Max size (GB)** / **Max speed (MB/s)** take the number - typed, or a step with < > -
+only while their limit is on; with No limit they are shown greyed and can't be typed in.
 | `host_id` | 16 hex digits, made once | Who you are as a host to those who keep your mods. It's random and says nothing about your PC. If you copy `netplay.ini` to another PC, delete this line there to get a new one. |
 
 On the **Mods** page, the left trigger (or **S**) marks a mod **Don't share**. A visual mod marked that way isn't announced at all, so others see the normal fighter. A gameplay mod marked that way is announced without its files, so others are warned.
@@ -229,7 +236,7 @@ Downloaded mods go to `mods_join/`, beside `mods/`. It has a folder for each hos
 - From the host: through the private room's relay, or straight to you in the lobby. Never through the public lobby, which drops mod files.
 - From where the mod is published: if a visual mod's `info.toml` has `url = "https://.../mod.zip"` and `url_sha256 = "<the .zip's SHA-256>"`, the game downloads the `.zip` from there first (Linux, with the system's libcurl) and takes from it the files whose hashes match. The dialog warns you that the site sees your IP address. If that fails, the files come from the host.
 - Every file is checked against its SHA-256 and kept only when it matches. If one fails, its whole mod isn't used and the dialog says so.
-- A room announces at most 128 mods, 20,000 files and 4 GB, and 128 MB per file. A mod beyond that isn't announced, and the host's log says why (`[mods]`).
+- A room announces at most 255 mods, 20,000 files and 128 MB per file, and by default 4 GB in all (`room_mods_size`, or no limit). A mod beyond that isn't announced, and the host's log says why (`[mods]`).
 
 Mods are shared between the players of one room when one of them asks. Respect their authors: mark mods you may not pass on as **Don't share**, and prefer mods that declare where they come from.
 

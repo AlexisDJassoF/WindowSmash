@@ -22,7 +22,10 @@ enum { NET_MODE_LAUNCHER, NET_MODE_HOST, NET_MODE_JOIN, NET_MODES };
 #define NET_PAGE 4            /* rooms listed at a time on Join's page */
 /* Join's list: NROW_LAN its heading, NROW_LIST.. a room each (choices[page * NET_PAGE + k]), NROW_PAGER Refresh and the pages */
 enum { NROW_MODE, NROW_NAME, NROW_ROOM, NROW_PORT, NROW_HOST, NROW_LAN, NROW_LIST, NROW_LIST_END = NROW_LIST + NET_PAGE - 1, NROW_PAGER,
-       NROW_ADDRS, NROW_ROUTER, NROW_TIP, NROW_MODS, NROW_PLAY, NROWS };   /* (NROW_MODS: the mods that can desync, when there are) */
+       NROW_ADDRS, NROW_ROUTER, NROW_SIZE_ON, NROW_SIZE, NROW_RATE_ON, NROW_RATE, NROW_TIP, NROW_MODS, NROW_PLAY, NROWS };
+/* (NROW_MODS: the mods that can desync, when there are. Host: NROW_SIZE_ON / NROW_RATE_ON switch the room's mods'
+ * limits - the total size announced, the speed they are given at - and NROW_SIZE / NROW_RATE take the number,
+ * typed or stepped with < >, only while the limit is on) */
 enum { NET_EV_NONE, NET_EV_PLAY, NET_EV_REFRESH };   /* what net_menu_event says happened (REFRESH: look for rooms again) */
 
 /* found: answering now (on the LAN, or the address asked), else recent; players of most (most 0: not said);
@@ -40,6 +43,8 @@ enum { NET_AUTO_NONE, NET_AUTO_CHECKING, NET_AUTO_LAST, NET_AUTO_FIRST, NET_AUTO
 enum { ROOM_MODS_ASK, ROOM_MODS_ALWAYS, ROOM_MODS_NEVER };   /* room_mods: the dialog, download without asking, never ask the host */
 enum { ROOM_MODE_MIRROR, ROOM_MODE_OVERLAY };                /* room_mods_mode: the host's mods alone, or this player's skins over them */
 #define ROOM_RATE_DEFAULT (4L << 20)                         /* room_mods_rate: bytes a second the host serves at most */
+#define ROOM_SIZE_DEFAULT 4                                  /* room_mods_size: gigabytes the host announces in all, at most */
+#define ROOM_SIZE_MAX 9999
 
 typedef struct NetSettings {
     int mode;
@@ -51,6 +56,9 @@ typedef struct NetSettings {
     int share_mods;                 /* share_mods = on | off (1, the default: the host serves its mods' files) */
     int room_mods, room_mods_mode;  /* ROOM_MODS_*, ROOM_MODE_* */
     long room_mods_rate;            /* bytes a second */
+    int rate_limit;                 /* room_mods_rate_limit = on | off (0: given as fast as the network goes) */
+    int size_limit;                 /* room_mods_limit = on | off (0: every shared mod announced, whatever its size) */
+    long room_mods_size;            /* room_mods_size: gigabytes */
 } NetSettings;
 
 typedef struct NetMenu {
@@ -70,6 +78,7 @@ typedef struct NetMenu {
     char addrs[96], router[96], lan[96], tip[128];
     char tip_kind;                    /* how the Tip is drawn: '\5' a note, '\3' a warning, '\4' good news */
     char mods_warn[200];              /* the enabled mods that change more than looks (mod_gameplay_warning), "" none */
+    char size_text[6], rate_text[10]; /* NROW_SIZE's and NROW_RATE's text as typed (s takes it when it is a number) */
 } NetMenu;
 
 /* ---- the model ---- */

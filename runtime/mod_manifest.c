@@ -261,9 +261,13 @@ int mani_build(Manifest *m, const ModList *l, const ManiOptions *o) {
             }
         }
         int n = m->nfiles - first;
-        if (!bad && files && (m->nfiles > MANI_FILES || m->bytes + bytes > MANI_TOTAL)) {
-            fprintf(stderr, "[mods] rooms: %s: over %d files or %llu GB in all with the mods before it; %s\n", x->key, MANI_FILES,
-                    (unsigned long long)(MANI_TOTAL >> 30), gameplay ? "told without its files" : "not announced");
+        uint64_t total = o->total ? o->total : MANI_TOTAL;
+        if (!bad && files && (m->nfiles > MANI_FILES || (total != MANI_NO_LIMIT && m->bytes + bytes > total))) {
+            char over[64];
+            if (total == MANI_NO_LIMIT) snprintf(over, sizeof over, "over %d files", MANI_FILES);
+            else snprintf(over, sizeof over, "over %d files or %llu MB", MANI_FILES, (unsigned long long)(total >> 20));
+            fprintf(stderr, "[mods] rooms: %s: %s in all with the mods before it (Network page: Mods size limit); %s\n", x->key, over,
+                    gameplay ? "told without its files" : "not announced");
             if (!gameplay) bad = 1;
             files = 0;
         }
@@ -554,7 +558,6 @@ int mani_parse(Manifest *m, const uint8_t *bytes, size_t n, int lobby, char *err
         if (gameplay) x->flags |= MM_GAMEPLAY;   /* (what its files are, whatever it says) */
         if (gameplay) x->flags &= (uint8_t)~MM_URL;
         if (x->nfiles && !x->why[0] && mani_mod_id(m->files + x->first, x->nfiles) != x->id) drop(x, "an id that is not its files'%s", "");
-        if (!x->why[0] && m->bytes + bytes > MANI_TOTAL) drop(x, "more than the room's %s in all", "4 GB");
         if (!x->why[0]) { x->bytes = bytes; m->bytes += bytes; }
         if (m->lobby && (x->flags & MM_GAMEPLAY) && (x->flags & MM_FILES)) {   /* (the lobby: never taken) */
             x->flags &= (uint8_t)~MM_FILES;

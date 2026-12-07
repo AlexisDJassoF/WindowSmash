@@ -27,10 +27,22 @@ static void env_set(const char *k, const char *v) {
 #endif
 }
 
+static void rate_text(long r, char *out, size_t n);
+static long room_rate_of(const char *v);
+
 /* ---- the model ------------------------------------------------------------------------------ */
+static void rate_mb(long r, char *out, size_t n) {   /* bytes a second as megabytes ("4", "0.5", "1.25") */
+    snprintf(out, n, "%.2f", (double)r / (1 << 20));
+    char *e = out + strlen(out);
+    while (e > out && e[-1] == '0') *--e = 0;
+    if (e > out && e[-1] == '.') e[-1] = 0;
+}
+
 void net_menu_init(NetMenu *m, const NetSettings *s) {
     memset(m, 0, sizeof *m);
     m->s = m->initial = *s;
+    snprintf(m->size_text, sizeof m->size_text, "%ld", s->room_mods_size);
+    rate_mb(s->room_mods_rate, m->rate_text, sizeof m->rate_text);
     m->row = NROW_PLAY;
     m->host_auto = 1;
     m->tip_kind = '\5';
@@ -53,7 +65,8 @@ int net_menu_visible(const NetMenu *m, int row) {
     if (is_list(row)) return mode == NET_MODE_JOIN && list_index(m, row) < m->nchoices;
     switch (row) {
     case NROW_ROOM: return mode != NET_MODE_LAUNCHER;
-    case NROW_PORT: case NROW_ADDRS: case NROW_ROUTER: return mode == NET_MODE_HOST;
+    case NROW_PORT: case NROW_ADDRS: case NROW_ROUTER: case NROW_SIZE_ON: case NROW_SIZE: case NROW_RATE_ON: case NROW_RATE:
+        return mode == NET_MODE_HOST;
     case NROW_HOST: case NROW_LAN: case NROW_PAGER: return mode == NET_MODE_JOIN;
     case NROW_TIP: return m->tip[0] != 0;
     case NROW_MODS: return m->mods_warn[0] != 0;
@@ -64,17 +77,20 @@ int net_menu_visible(const NetMenu *m, int row) {
 
 int net_menu_selectable(const NetMenu *m, int row) {
     return net_menu_visible(m, row) && (row == NROW_MODE || row == NROW_NAME || row == NROW_ROOM || row == NROW_PORT || row == NROW_HOST ||
-                                        is_list(row) || row == NROW_PAGER || row == NROW_PLAY);
+                                        is_list(row) || row == NROW_PAGER || row == NROW_PLAY || row == NROW_SIZE_ON || row == NROW_RATE_ON ||
+                                        (row == NROW_SIZE && m->s.size_limit) || (row == NROW_RATE && m->s.rate_limit));
 }
 
 int net_menu_text_row(const NetMenu *m) {
     int r = m->row;
-    return net_menu_visible(m, r) && (r == NROW_NAME || r == NROW_ROOM || r == NROW_PORT || r == NROW_HOST);
+    return net_menu_visible(m, r) && (r == NROW_NAME || r == NROW_ROOM || r == NROW_PORT || r == NROW_HOST ||
+                                      (r == NROW_SIZE && m->s.size_limit) || (r == NROW_RATE && m->s.rate_limit));
 }
 
 const char *net_menu_label(int row) {
     static const char *const L[NROWS] = {"Connection", "Your name", "Room name", "UDP port", "Host address", "Available rooms",
-                                         [NROW_PAGER] = "Refresh", "This PC", "Router", "Tip", "Mods", "Play"};
+                                         [NROW_PAGER] = "Refresh", "This PC", "Router", "Mods size limit", "Max size (GB)",
+                                         "Mods speed limit", "Max speed (MB/s)", "Tip", "Mods", "Play"};
     if (is_list(row)) return "Room";
     return row >= 0 && row < NROWS ? L[row] : "";
 }
@@ -116,6 +132,16 @@ void net_menu_value(const NetMenu *m, int row, char *out, unsigned n) {
     case NROW_PAGER: snprintf(out, n, "\b%d\t%d", m->page + 1, net_menu_pages(m)); return;
     case NROW_TIP: snprintf(out, n, "%c%s", m->tip_kind ? m->tip_kind : '\5', m->tip); return;
     case NROW_MODS: snprintf(out, n, "\3%s", m->mods_warn); return;
+    case NROW_SIZE_ON: snprintf(out, n, "%s", m->s.size_limit ? "Limited" : "No limit"); return;
+    case NROW_RATE_ON: snprintf(out, n, "%s", m->s.rate_limit ? "Limited" : "No limit"); return;
+    case NROW_SIZE:   /* (no limit: shown, not typed in) */
+        if (m->s.size_limit) snprintf(out, n, "%s%s", m->size_text, cursor);
+        else snprintf(out, n, "\1No limit - every shared mod is announced");
+        return;
+    case NROW_RATE:
+        if (m->s.rate_limit) snprintf(out, n, "%s%s", m->rate_text, cursor);
+        else snprintf(out, n, "\1No limit - as fast as the network goes");
+        return;
     default:
         if (is_list(row) && net_menu_visible(m, row)) { room_value(m, list_index(m, row), out, n); return; }
         if (n) out[0] = 0;
@@ -155,6 +181,25 @@ static void step(NetMenu *m, int dir) {
         break;
     }
     case NROW_PAGER: turn_page(m, dir); break;
+    case NROW_SIZE_ON: m->s.size_limit = !m->s.size_limit; break;
+    case NROW_RATE_ON: m->s.rate_limit = !m->s.rate_limit; break;
+    case NROW_SIZE: {
+        long g = m->s.room_mods_size + dir;
+        if (g < 1) g = 1;
+        if (g > ROOM_SIZE_MAX) g = ROOM_SIZE_MAX;
+        m->s.room_mods_size = g;
+        snprintf(m->size_text, sizeof m->size_text, "%ld", g);
+        break;
+    }
+    case NROW_RATE: {   /* (a megabyte a second each step, from 1 to 1024) */
+        long mb = m->s.room_mods_rate >> 20;
+        mb = dir > 0 ? mb + 1 : (m->s.room_mods_rate % (1 << 20) ? mb : mb - 1);
+        if (mb < 1) mb = 1;
+        if (mb > 1024) mb = 1024;
+        m->s.room_mods_rate = mb << 20;
+        rate_mb(m->s.room_mods_rate, m->rate_text, sizeof m->rate_text);
+        break;
+    }
     case NROW_HOST:
         if (!m->nchoices) break;
         m->host_auto = 0;   /* (picked: Join chooses no more) */
@@ -167,12 +212,30 @@ static void step(NetMenu *m, int dir) {
 
 static int allowed(int row, int c) {
     if (c < 32 || c > 126) return 0;
-    if (row == NROW_PORT) return isdigit(c);
+    if (row == NROW_PORT || row == NROW_SIZE) return isdigit(c);
+    if (row == NROW_RATE) return isdigit(c) || c == '.';
     if (row == NROW_HOST) return isalnum(c) || c == '.' || c == ':' || c == '-' || c == '_' || c == '[' || c == ']';
     return 1;
 }
 
+static void type_number(NetMenu *m, int c) {   /* NROW_SIZE, NROW_RATE: the text, and the setting when it is a number */
+    int size = m->row == NROW_SIZE;
+    char *t = size ? m->size_text : m->rate_text;
+    size_t cap = size ? sizeof m->size_text : sizeof m->rate_text, l = strlen(t);
+    if (c < 0) { if (l) t[l - 1] = 0; }
+    else if (allowed(m->row, c) && l + 1 < cap && !(c == '.' && strchr(t, '.'))) t[l] = (char)c, t[l + 1] = 0;
+    else return;
+    if (size) {
+        long g = strtol(t, NULL, 10);
+        if (g >= 1 && g <= ROOM_SIZE_MAX) m->s.room_mods_size = g;
+    } else {
+        long r = room_rate_of(t);
+        if (r > 0) m->s.room_mods_rate = r;
+    }
+}
+
 static void type(NetMenu *m, int c) {
+    if (m->row == NROW_SIZE || m->row == NROW_RATE) { type_number(m, c); return; }
     char *t = m->row == NROW_NAME ? m->s.name : m->row == NROW_ROOM ? m->s.room : m->row == NROW_PORT ? m->s.port : m->s.host;
     size_t cap = m->row == NROW_PORT ? sizeof m->s.port : m->row == NROW_HOST ? sizeof m->s.host : NET_TEXT;
     size_t l = strlen(t);
@@ -194,6 +257,7 @@ int net_menu_event(NetMenu *m, int event, int c) {
     case MENU_ERASE: if (net_menu_text_row(m)) type(m, -1); break;
     case MENU_ACCEPT:
         if (m->row == NROW_PAGER) return NET_EV_REFRESH;
+        if (m->row == NROW_SIZE_ON || m->row == NROW_RATE_ON) { step(m, 1); break; }   /* (a switch: A turns it) */
         if (is_list(m->row)) {   /* Join: this room - and the game, when it can be joined now */
             m->host_auto = 0;
             pick(m, list_index(m, m->row));
@@ -519,6 +583,8 @@ void net_settings_load(NetSettings *s) {
     s->room_mods = ROOM_MODS_ASK;
     s->room_mods_mode = ROOM_MODE_MIRROR;
     s->room_mods_rate = ROOM_RATE_DEFAULT;
+    s->rate_limit = s->size_limit = 1;
+    s->room_mods_size = ROOM_SIZE_DEFAULT;
     FILE *f = fopen(ini_path(), "r");
     if (f) {
         char line[512];
@@ -554,6 +620,16 @@ void net_settings_load(NetSettings *s) {
                 long rate = room_rate_of(val);
                 if (rate > 0) s->room_mods_rate = rate;
                 else fprintf(stderr, "[netplay] netplay.ini: room_mods_rate = %s not understood (as 4M, 512K); 4M\n", val);
+            } else if (!strcmp(key, "room_mods_rate_limit") || !strcmp(key, "room_mods_limit")) {
+                int *on = !strcmp(key, "room_mods_rate_limit") ? &s->rate_limit : &s->size_limit;
+                if (!strcmp(val, "on") || !strcmp(val, "off")) *on = !strcmp(val, "on");
+                else fprintf(stderr, "[netplay] netplay.ini: %s = %s not understood (on | off); on\n", key, val);
+            } else if (!strcmp(key, "room_mods_size")) {
+                char *end = NULL;
+                long g = strtol(val, &end, 10);
+                if (end && (*end == 'g' || *end == 'G')) end++;
+                if (end && end != val && !*end && g >= 1 && g <= ROOM_SIZE_MAX) s->room_mods_size = g;
+                else fprintf(stderr, "[netplay] netplay.ini: room_mods_size = %s not understood (gigabytes, as 4G); 4G\n", val);
             }
             else if (!strcmp(key, "recent") && *val && s->nrecent < NET_RECENT) {
                 NetChoice *c = &s->recent[s->nrecent++];
@@ -600,12 +676,20 @@ int net_settings_save(const NetSettings *s) {
                "; share_mods = on | off: when you host, whether your mods' files are given to those who join\n"
                ";   (off: only the names of the mods that change how the game plays are told, so they know).\n"
                "share_mods = %s\n"
+               "; room_mods_rate_limit = on | off: off gives them as fast as the network goes (room_mods_rate unused).\n"
+               "room_mods_rate_limit = %s\n"
                "; room_mods_rate: how fast you give them, at most (4M: 4 megabytes a second; 512K...).\n"
                "room_mods_rate = %s\n"
+               "; room_mods_limit = on | off: off announces every shared mod, whatever their size in all (room_mods_size unused).\n"
+               "room_mods_limit = %s\n"
+               "; room_mods_size: the most your shared mods may take in all, in gigabytes (4G); the mods past it\n"
+               ";   (in alphabetical order) are not announced.\n"
+               "room_mods_size = %ldG\n"
                "; host_id: who you are as a host, to those who keep your mods - random, made once. Delete the line\n"
                ";   for a new one (and do, if you copied this file from another PC).\n",
             s->room_mods == ROOM_MODS_ALWAYS ? "always" : s->room_mods == ROOM_MODS_NEVER ? "never" : "ask",
-            s->room_mods_mode == ROOM_MODE_OVERLAY ? "overlay" : "mirror", s->share_mods ? "on" : "off", rate);
+            s->room_mods_mode == ROOM_MODE_OVERLAY ? "overlay" : "mirror", s->share_mods ? "on" : "off", s->rate_limit ? "on" : "off", rate,
+            s->size_limit ? "on" : "off", s->room_mods_size > 0 ? s->room_mods_size : ROOM_SIZE_DEFAULT);
     if (s->host_id[0]) fprintf(f, "host_id = %s\n", s->host_id);
     return fclose(f) == 0;
 }

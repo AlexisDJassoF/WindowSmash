@@ -24,7 +24,10 @@ typedef struct ModInfo {
     char fighter[24];             /* the fighter its files are of ("palutena"; the first one of several; "" none) */
     int fighters;                 /* how many fighters it touches */
     unsigned colors;              /* that fighter's colors it loads (bit i: c0i): those its paths are in, less the ones off */
-    unsigned all_colors;          /* that fighter's colors its paths are in, off or not */
+    unsigned all_colors;          /* that fighter's colors it brings a skin for, off or not: a body (model/body/c0X) or portraits
+                                   * the game has per color; of a mod of one fighter with none, every color its paths are in */
+    unsigned dep_colors;          /* its fighter's other colors its paths are in (accessories, its boss, effects...): no skin,
+                                   * their files go with its skins (mod_color_plan; mod-self-contained-colors) */
     unsigned off;                 /* its colors left out (windowsmash.toml's <f>.c0X = "off"): none of their files load */
     int high_colors;              /* paths in c08 or above (new colors: not supported) */
     int has_config, has_stream;   /* config.json; stream: files (music) */
@@ -36,6 +39,11 @@ typedef struct ModInfo {
     int from_name;                /* the move comes from the folder's name (-c0Y), not windowsmash.toml */
     int conflicts;                /* its files that a mod before it replaces too (only enabled mods) */
     char conflict_with[96];       /* the first such mod's name */
+    /* A skin over another (mod-slot-overlap-and-split): another enabled skin of the same single fighter
+     * loads in one of its colors as loaded. The files of those colors are not counted in conflicts. */
+    unsigned overlap;             /* its colors as loaded (bit i: c0i) that another enabled skin loads too */
+    char overlap_with[96];        /* the first such mod's name */
+    int overlap_shown;            /* 1: in at least one of them it is the one the game shows (first in order) */
     int no_share;                 /* windowsmash.toml's share = false: not given to those who join a room hosted here */
     char url[256], url_sha256[65];   /* info.toml's url and url_sha256: where the mod comes from (a .zip) and its SHA-256 */
     char **paths;                 /* its data files, lower case, '/' between */
@@ -69,9 +77,17 @@ int mod_path_fighter(const char *path, char *fighter, size_t n);
 /* The actions; each 1 done (and the list read again), else 0 with why into err */
 int mod_set_enabled(ModList *l, int i, int on, char *err, size_t n);   /* the folder renamed, '.' added or taken off */
 int mod_delete(ModList *l, int i, char *err, size_t n);                /* the folder and all in it (only inside mods/) */
-/* Its colors moved by delta (all of them together, inside c00..c07); a single-color mod of the same
- * fighter at the destination takes its place. Saved in windowsmash.toml. */
+/* Its colors moved by delta (all of them together, inside c00..c07). Another mod at the destination is
+ * left as it is (the menu asks first: mod_occupants). Saved in windowsmash.toml. */
 int mod_move(ModList *l, int i, int delta, char *err, size_t n);
+/* One of its colors (c, loaded, not left out) moved alone to color to, the others where they are; if
+ * another of its colors loads at to, the two swap. Each where the game's body is the one c (or the
+ * swapped one) was made for. Saved in windowsmash.toml. */
+int mod_can_move_slot(const ModList *l, int i, int c, int to);
+int mod_move_slot(ModList *l, int i, int c, int to, char *err, size_t n);
+/* The other enabled skins of mod i's fighter that load in any of the colors want (as loaded): their
+ * indices into who and, in where, which of want each loads; how many (max at most) */
+int mod_occupants(const ModList *l, int i, unsigned want, int *who, unsigned *where, int max);
 /* delta keeps all its colors in c00..c07, each where the game's fighter has the body (skeleton) of the
  * color the mod was made for - Inkling's even colors are the girl and odd ones the boy, and a girl's model
  * on the boy's animations hangs the fight's loading */
@@ -94,6 +110,9 @@ int mod_prc_move(unsigned char *mine, size_t n, const unsigned char *game, size_
 int mod_layout_move(unsigned char *mine, size_t n, const unsigned char *game, size_t gn, const signed char to[8]);
 /* The other enabled mod of the same fighter at the mod's colors moved by delta, or -1 */
 int mod_occupant(const ModList *l, int i, int delta);
+/* Whether mod m has files of its fighter in no color (fighter/<f>/param/..., effects...): those that stop
+ * loading while any of its colors is left out (mod_path_off) */
+int mod_has_shared_files(const ModInfo *m);
 int mod_open_folder(const char *path);   /* the system's file manager on it, not waited for */
 /* Shared in a room hosted here (on) or not: windowsmash.toml's share = false */
 int mod_set_shared(ModList *l, int i, int on, char *err, size_t n);
@@ -103,6 +122,20 @@ int mod_set_slot_off(ModList *l, int i, int c, int off, char *err, size_t n);
 /* Whether path, one of the mod's, does not load because of the colors left out: one of an off color, or
  * of its fighter but of no color (it would change the colors left out too) while any color is off */
 int mod_path_off(const ModInfo *m, const char *path);
+
+/* Each color whole (mod-self-contained-colors): for a mod of one fighter with more than one skin, or with
+ * files in colors it has no skin in, what each of its skins X gets as its own - the files of its reference
+ * color (its skin with the most model files) it does not bring in X that the game has the same in both
+ * (a color's sound: both halves or neither; "shared"), and the files of its colors with no skin at X's
+ * place ("dep"). Worked out from the mod and the game (mod_game_file_hook), kept in
+ * cache/mods/colors/<its hash>/plan.txt ("c0X\t<dest, not moved>\t<its path>\tshared|dep", a line each);
+ * the mod's folder is never written. *out malloc'd (mod_color_plan_free), *ref its reference color; the
+ * count, 0 none. mod_load_list loads them as files of X: moved with it, off with it. */
+typedef struct ModColorFile { int color; char *dest; int src; int dep; } ModColorFile;   /* src: its index in paths */
+int mod_color_plan(const ModList *l, const ModInfo *m, ModColorFile **out, int *ref);
+void mod_color_plan_free(ModColorFile *v, int n);
+/* cache/mods/colors/ of mods no longer in the folder (or changed since) removed: how many */
+int mod_colors_tidy(const ModList *l);
 
 /* What the game loads (mod_arc.h): every enabled mod's data files at their paths as loaded, each
  * path once, the first mod in order winning (the others' logged); *out malloc'd, mod_load_free
