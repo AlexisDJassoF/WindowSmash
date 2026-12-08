@@ -17,6 +17,7 @@
 #include "display.h"
 #include "gpu_menu.h"
 #include "gpu_precompile.h"
+#include "mod_eff.h"
 #include "mod_recovery.h"
 #ifdef _WIN32
 #include <dbghelp.h>
@@ -577,6 +578,32 @@ GuestFn *rt_lookup_cached(u64 addr, RtCache *cache) {
     return fn;
 }
 
+GuestFn *rt_hook_code(u64 guest_addr, GuestFn *wrapper) {
+    for (u32 m = 0; m < module_count; m++) {
+        u64 off = guest_addr - modules[m]->base;
+        if (off < modules[m]->text_size && !(off & 3) && code[m]) {
+            GuestFn *orig = code[m][off >> 2];
+            if (!orig) return NULL;
+            code[m][off >> 2] = wrapper;
+            u32 h = (u32)((guest_addr >> 2) ^ (guest_addr >> 18)) & (LOOKUP_CACHE - 1);
+            if ((lookup_cache[h].key ^ LOOKUP_MIX(lookup_cache[h].fn)) == guest_addr)
+                lookup_cache[h].key = 0, lookup_cache[h].fn = NULL;
+            return orig;
+        }
+    }
+    return NULL;
+}
+
+u64 rt_module_base(const char *name, const char **build_id) {
+    for (u32 m = 0; m < module_count; m++)
+        if (!strcmp(modules[m]->name, name)) {
+            if (build_id) *build_id = modules[m]->build_id;
+            return modules[m]->base;
+        }
+    if (build_id) *build_id = NULL;
+    return 0;
+}
+
 void rt_call(Cpu *c, u64 guest_addr) {
     c->x[30] = 0;
     rt_lookup(guest_addr)(c);
@@ -788,6 +815,7 @@ static void load(const char *dir) {
         exit(2);
     }
     for (u32 m = 0; m < module_count; m++) relocs += bind_module(m);
+    mod_eff_install();
     printf("loaded %u modules: %u functions, %u exported symbols, %u symbol relocations; "
            "%u symbols bound to native code, %u left undefined (%u NROs recompiled for loading later)\n",
            module_count, funcs, exports, relocs, hle_count, unresolved_count, rt_nro_count);

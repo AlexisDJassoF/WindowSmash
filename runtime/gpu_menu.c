@@ -268,7 +268,7 @@ volatile int menu_prestart, menu_back, menu_back_hold;
  * menu's; display.ini names the new one now) without the menu, or on the Network page with it (F8 in
  * the game). The environment goes along: the network the menu set up, the launcher's kept aside.
  * Returns only if it cannot. */
-enum { AGAIN_RENDERER, AGAIN_NETWORK_PAGE, AGAIN_NETWORK, AGAIN_MENU };
+enum { AGAIN_RENDERER, AGAIN_NETWORK_PAGE, AGAIN_NETWORK, AGAIN_MENU, AGAIN_ROOM_MODS };
 static void start_again(int network) {
     static char args[65536];
     char *argv[256];
@@ -287,8 +287,10 @@ static void start_again(int network) {
         setenv("SSBU_MENU_WAIT", "0", 1);
     } else setenv("SSBU_MENU", "0", 1);
     int in_game = network == AGAIN_MENU && !menu_prestart;   /* (L + R + Select + Start in the game, hle_pad.c) */
-    if (network == AGAIN_NETWORK_PAGE || network == AGAIN_NETWORK || in_game) net_stop();   /* (the relay told, the router's port closed: exit's work, which execv skips) */
+    net_discover_stop();
+    net_stop();   /* (peers/relay told, sockets and router port closed: exit's work, which execv skips) */
     fprintf(stderr, network == AGAIN_NETWORK_PAGE ? "[menu] F8: starting again on the Network page\n"
+                    : network == AGAIN_ROOM_MODS ? "[mods] starting again directly into the room with its mods\n"
                     : in_game ? "[menu] back to the menu from the game: starting again\n"
                     : network == AGAIN_MENU ? "[menu] back to the menu before the game: starting again\n"
                     : network ? "[menu] the network changed to or from LAN mode: starting again\n" : "[menu] another renderer: starting again on it\n");
@@ -451,7 +453,7 @@ static void room_phase(void) {
     float value_x;
     memset(rects, 0, sizeof rects);
     for (;;) {
-        if (!begun && net_local_ip()) { mod_room_begin(0, 0); begun = 1; }   /* (joined: the room's broadcast reaches its host) */
+        if (!begun && net_local_ip()) { net_room_mods_handled(); mod_room_begin(0, 0); begun = 1; }   /* (joined: the room's broadcast reaches its host) */
         if (!begun && seconds() - t0 > 6) { fprintf(stderr, "[mods] the room did not answer in time: its mods not asked for\n"); break; }
         if (begun) mod_room_tick();
         int r = RM_EV_NONE;
@@ -554,23 +556,27 @@ void menu_run(void) {
         menu_active = 0;
         safe = menu_safe_held;
     }
-    if (!display_menu_enabled() && !rec->failed && !safe) {
-        net_settings_apply(&ns);
-        return;
-    }
-    if (rec->failed || safe) page = P_MODS;
-    {   /* a room's mods (mod_room.h): chosen again each start - but the lobby's Restart and rejoin keeps its own */
+    {   /* a room's mods (mod_room.h): chosen again each start - but Restart and rejoin keeps its own */
         const char *keep = getenv("SSBU_ROOM_MODS_KEEP");
-        if (!keep || strcmp(keep, "1")) unsetenv("SSBU_ROOM_MODS");
+        int kept = keep && !strcmp(keep, "1");
+        if (!kept) unsetenv("SSBU_ROOM_MODS");
         unsetenv("SSBU_ROOM_MODS_KEEP");
         RoomPrefs rp;
         memset(&rp, 0, sizeof rp);
         rp.room_mods = ns.room_mods;
         rp.mode = ns.room_mods_mode == ROOM_MODE_OVERLAY ? ROOM_OVERLAY : ROOM_MIRROR;
+        uint64_t cid;
+        int cmode;
+        if (kept && mod_room_chosen(&cid, &cmode)) rp.mode = cmode;   /* (keep the mode chosen in the dialog) */
         mod_root(rp.mods_root, sizeof rp.mods_root);
         mod_room_setup(&rp);
         mod_room_tidy();
     }
+    if (!display_menu_enabled() && !rec->failed && !safe) {
+        net_settings_apply(&ns);
+        return;
+    }
+    if (rec->failed || safe) page = P_MODS;
     DisplaySettings now;
     unsigned locked;
     display_get_settings(&now, NULL, &locked);
@@ -1001,6 +1007,14 @@ static void modal_apply(void) {
         snprintf(modal.note, sizeof modal.note, "Cannot start again: the change comes at the next start");
         return;
     }
+    {   /* keep mod_room prefs in sync if room_mods or mode changed in netplay.ini / F9 */
+        RoomPrefs rp;
+        memset(&rp, 0, sizeof rp);
+        rp.room_mods = s.room_mods;
+        rp.mode = s.room_mods_mode == ROOM_MODE_OVERLAY ? ROOM_OVERLAY : ROOM_MIRROR;
+        mod_root(rp.mods_root, sizeof rp.mods_root);
+        mod_room_setup(&rp);
+    }
     char note[160], launched[96];
     if (s.mode == NET_MODE_HOST) snprintf(note, sizeof note, "Hosting room %s on port %s", s.room, s.port);
     else if (s.mode == NET_MODE_JOIN) snprintf(note, sizeof note, "Joining room %s at %s", s.room, s.host);
@@ -1030,7 +1044,10 @@ static int room_modal_build(unsigned w, unsigned h) {
         } else r = mod_room_event(in.event);
     }
     if (r == RM_EV_MENU) { display_show_notice("Leaving the room: back to the menu...", 3000); menu_restart_menu(); }   /* (the room left, as L+R+Select+Start) */
-    if (r == RM_EV_RESTART) { display_show_notice("Starting again with the room's mods...", 3000); start_again(AGAIN_NETWORK_PAGE); }
+    if (r == RM_EV_RESTART) {
+        display_show_notice("Starting again with the room's mods...", 3000);
+        start_again(net_lobby() ? AGAIN_NETWORK_PAGE : AGAIN_ROOM_MODS);
+    }
     if (!mod_room_busy()) {
         room_modal = 0;
         menu_modal = 0;

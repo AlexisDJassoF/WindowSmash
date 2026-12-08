@@ -54,6 +54,7 @@
 #include <oleauto.h>
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -100,6 +101,13 @@ static void put32(u8 *p, u32 v) { p[0] = (u8)(v >> 24); p[1] = (u8)(v >> 16); p[
 static void put64(u8 *p, u64 v) { put32(p, (u32)(v >> 32)); put32(p + 4, (u32)v); }
 static u64 now_ms(void) { return GetTickCount64(); }
 static void header(u8 *p, int type) { p[0] = MAGIC0; p[1] = MAGIC1; p[2] = NET_PROTOCOL; p[3] = (u8)type; }
+static void set_cloexec(SOCKET s) {
+#ifndef _WIN32
+    if (s != INVALID_SOCKET) fcntl(s, F_SETFD, FD_CLOEXEC);
+#else
+    (void)s;
+#endif
+}
 
 /* ---- configuration ------------------------------------------------------------------ */
 static int configured = -1, hosting, logging, lan_mode;
@@ -356,6 +364,7 @@ static char lan_ip[64], public_ip[64];
 
 static u32 outbound_address(void) {   /* the address this PC goes out on, host order (no packet is sent) */
     SOCKET s = socket(AF_INET, SOCK_DGRAM, 0);
+    set_cloexec(s);
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
     a.sin_port = htons(53);
@@ -940,7 +949,14 @@ static const char *mods_cache_file(char *out, size_t n) {   /* cache/mods/hashes
     return out;
 }
 
-/* (the client's thread, every second) who gives the room's mods here, and a lobby's room just joined */
+/* (the client's thread, every second) who gives the room's mods here, and a room just joined */
+static volatile u64 private_cookie;
+static volatile LONG mods_tick_now;
+
+void net_room_mods_handled(void) {
+    if (joined && !hosting && !lobby && cookie) private_cookie = cookie;
+}
+
 static void mods_tick(void) {
     static int ready, share = 1, said, was;
     static long rate;
@@ -978,6 +994,10 @@ static void mods_tick(void) {
     was = now;
     if (lobby && role == 2 && ldn_host != station_of) mod_room_joined(ldn_host, 1);   /* (a lobby's room: its host asked, mod_room.c) */
     station_of = lobby && role == 2 ? ldn_host : 0;
+    if (!hosting && !lobby && joined && cookie && cookie != private_cookie) {
+        private_cookie = cookie;
+        mod_room_joined(0, 0);   /* (a private room joined while running: its host asked, mod_room.c) */
+    }
 }
 
 /* (ICMP "port unreachable" would otherwise make a UDP socket's next receive fail; Linux reports
@@ -1070,11 +1090,14 @@ static void reconnect(void) {
     rand_s(&r1); rand_s(&r2);
     nonce = (u64)r1 << 32 | r2;
     cookie = 0;
+    private_cookie = 0;
+    InterlockedExchange(&mods_tick_now, 1);
     unjoined_since = now_ms();
     client_sock = fresh;
     if (old != INVALID_SOCKET) { Sleep(50); closesocket(old); }   /* (a send already on its way finishes first) */
 }
 
+static volatile LONG client_stopping, client_running;
 static DWORD WINAPI client_thread(LPVOID unused) {
     (void)unused;
     SetThreadDescription(GetCurrentThread(), L"netplay client");
@@ -1082,7 +1105,7 @@ static DWORD WINAPI client_thread(LPVOID unused) {
     int resolved = 0;
     u64 last_join = 0, last_ping = 0, last_tick = 0, last_resolve = 0;
     if (!direct_ok) fprintf(stderr, "[net] direct connections off (SSBU_NET_DIRECT=0): all through the relay\n");
-    for (;;) {
+    while (!client_stopping) {
         u64 t = now_ms();
         if (rejoin) {
             InterlockedExchange(&rejoin, 0);
@@ -1127,10 +1150,12 @@ static DWORD WINAPI client_thread(LPVOID unused) {
         }
         if (joined && t - last_tick >= 50) { peers_tick(t); last_tick = t; }
         static u64 last_mods;
-        if (joined && t - last_mods >= 1000) {   /* (the game's rate of datagrams, for the mods' host: a fight's) */
+        if (joined && (mods_tick_now || t - last_mods >= 1000)) {   /* (the game's rate of datagrams, for the mods' host: a fight's) */
+            InterlockedExchange(&mods_tick_now, 0);
             static LONG counted;
             LONG sent = game_sent;
-            InterlockedExchange(&game_pps, (LONG)((sent - counted) * 1000 / (LONG)(t - last_mods > 0 && last_mods ? t - last_mods : 1000)));
+            u64 dt = last_mods && t > last_mods ? t - last_mods : 1000;
+            InterlockedExchange(&game_pps, (LONG)((sent - counted) * 1000 / (LONG)dt));
             counted = sent;
             last_mods = t;
             mods_tick();
@@ -1200,21 +1225,16 @@ static DWORD WINAPI client_thread(LPVOID unused) {
             break;
         }
     }
+    InterlockedExchange(&client_running, 0);
+    return 0;
 }
 
 static void leave(void) {
-    if (!joined) return;
+    if (!joined || client_sock == INVALID_SOCKET) return;
     u8 p[12];
     header(p, T_LEAVE);
     put64(p + 4, nonce);
     sendto(client_sock, (const char *)p, sizeof p, 0, (const struct sockaddr *)&relay_at, sizeof relay_at);
-}
-
-/* Before the program starts again (F8: gpu_menu.c's menu_restart_network): the relay told this player
- * left, and the router's port closed - what exit does, which starting again skips. */
-void net_stop(void) {
-    leave();
-    if (hosting) upnp_close();
 }
 
 /* ---- LAN mode ------------------------------------------------------------------------
@@ -1228,7 +1248,8 @@ void net_stop(void) {
 static SOCKET lan_socks[LAN_FDS];
 static u16 lan_ports[LAN_FDS];
 static SOCKET lan_closing[LAN_FDS];   /* closed by the thread (each socket at most once in it) */
-static int lan_nclosing;
+static int lan_nclosing, lan_started;
+static volatile LONG lan_stopping, lan_running;
 static SRWLOCK lan_lock = SRWLOCK_INIT;
 
 static u32 interface_mask(u32 ip) {   /* the mask of the interface with this address, or 0 */
@@ -1259,7 +1280,7 @@ static DWORD WINAPI lan_thread(LPVOID unused) {
     int fd[LAN_FDS];
     u16 port[LAN_FDS];
     (void)unused;
-    for (;;) {
+    while (!lan_stopping) {
         int n = 0;
         AcquireSRWLockExclusive(&lan_lock);
         for (int i = 0; i < lan_nclosing; i++) closesocket(lan_closing[i]);
@@ -1286,6 +1307,8 @@ static DWORD WINAPI lan_thread(LPVOID unused) {
             vsock_lan_deliver(fd[i], port[i], src, ntohs(from.sin_port), buf, (u32)got);
         }
     }
+    InterlockedExchange(&lan_running, 0);
+    return 0;
 }
 
 static void lan_drop(int fd) {   /* (lan_lock held exclusively) */
@@ -1299,6 +1322,7 @@ int net_lan_open(int fd, u16 *want) {
     if (fd < 0 || fd >= LAN_FDS) return -1;
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) return -1;
+    set_cloexec(s);
     int one = 1, big = 1 << 20;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);   /* (a port just closed can be taken again at once) */
     setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&one, sizeof one);
@@ -1347,6 +1371,7 @@ int net_lan_send(int fd, u32 dst_ip, u16 dst_port, const void *data, u32 len) {
 
 static void lan_start(void) {
     for (int i = 0; i < LAN_FDS; i++) lan_socks[i] = INVALID_SOCKET;
+    lan_started = 1;
     const char *v = getenv("SSBU_NET_LAN_IP");
     struct in_addr chosen;
     u32 ip = v && *v && inet_pton(AF_INET, v, &chosen) == 1 ? ntohl(chosen.s_addr) : outbound_address();
@@ -1357,7 +1382,22 @@ static void lan_start(void) {
     if (!ip) fprintf(stderr, "[net] LAN mode: this PC has no network address (set SSBU_NET_LAN_IP) - playing offline\n");
     else fprintf(stderr, "[net] LAN mode: address %u.%u.%u.%u, mask %u.%u.%u.%u\n", ip >> 24, ip >> 16 & 255, ip >> 8 & 255,
                  ip & 255, mask >> 24, mask >> 16 & 255, mask >> 8 & 255, mask & 255);
+    lan_stopping = 0;
+    InterlockedExchange(&lan_running, 1);
     CloseHandle(CreateThread(NULL, 0, lan_thread, NULL, 0, NULL));
+}
+
+static void lan_stop(void) {
+    if (!lan_started) return;
+    InterlockedExchange(&lan_stopping, 1);
+    for (int i = 0; i < 20 && lan_running; i++) Sleep(10);   /* (its select times out every 20 ms) */
+    AcquireSRWLockExclusive(&lan_lock);
+    for (int i = 0; i < lan_nclosing; i++) closesocket(lan_closing[i]);
+    lan_nclosing = 0;
+    for (int i = 0; i < LAN_FDS; i++) {
+        if (lan_socks[i] != INVALID_SOCKET) { closesocket(lan_socks[i]); lan_socks[i] = INVALID_SOCKET; }
+    }
+    ReleaseSRWLockExclusive(&lan_lock);
 }
 
 static void socket_timeout(SOCKET s) {
@@ -1372,6 +1412,7 @@ static void socket_timeout(SOCKET s) {
 /* This PC's relay (hosting): its port, its thread, the router asked to open the port */
 static void relay_start(void) {
     relay_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    set_cloexec(relay_sock);
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
@@ -1410,6 +1451,7 @@ static void relay_stop(void) {
 static SOCKET client_socket(void) {
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) return s;
+    set_cloexec(s);
     socket_timeout(s);
     no_connreset(s);
     int big = 1 << 20;
@@ -1417,7 +1459,6 @@ static SOCKET client_socket(void) {
     return s;
 }
 
-static volatile LONG client_running;
 static void client_start(void) {
     unsigned int r1, r2;
     rand_s(&r1); rand_s(&r2);
@@ -1425,6 +1466,7 @@ static void client_start(void) {
     unjoined_since = now_ms();
     client_sock = client_socket();
     if (client_sock == INVALID_SOCKET) return;
+    client_stopping = 0;
     InterlockedExchange(&client_running, 1);
     CloseHandle(CreateThread(NULL, 0, client_thread, NULL, 0, NULL));
     static int at_exit;
@@ -1454,6 +1496,21 @@ static void start(void) {
 
 /* ---- changing the network while the game runs (the in-game Network window, gpu_menu.c) ---------- */
 int ldn_busy(void);   /* (hle_net.c) in a local wireless network now */
+int ldn_stop(void);   /* (hle_net.c) tell peers the room closed before restarting */
+
+/* Before the program starts again (L+R+Select+Start, F8: gpu_menu.c): tell peers/relay this player
+ * left, stop the threads and close every socket so execv() does not leak the bound relay/LAN ports. */
+void net_stop(void) {
+    if (ldn_stop() && hosting) Sleep(20);
+    leave();
+    InterlockedExchange(&client_stopping, 1);
+    for (int i = 0; i < 50 && client_running; i++) Sleep(10);
+    if (client_sock != INVALID_SOCKET) { closesocket(client_sock); client_sock = INVALID_SOCKET; }
+    joined = 0;
+    if (hosting || relay_running || relay_sock != INVALID_SOCKET) relay_stop();
+    hosting = 0;
+    lan_stop();
+}
 
 int net_switch(void) {
     start();   /* (as the game found it, if it has not asked yet: the environment as set now) */
@@ -1469,8 +1526,10 @@ int net_switch(void) {
     else if (r && *r) snprintf(want_relay, sizeof want_relay, "%s", r);
     int result = NET_SWITCH_DONE;
     if (want_lan || lan_mode) result = want_lan && lan_mode ? NET_SWITCH_DONE : NET_SWITCH_RESTART;   /* (the game's sockets differ) */
-    else if (want_host == hosting && want_port == port && !strcmp(want_relay, relay_text) && !strcmp(want_room, room) && !strcmp(want_name, name))
+    else if (want_host == hosting && want_port == port && !strcmp(want_relay, relay_text) && !strcmp(want_room, room) && !strcmp(want_name, name)) {
+        if (!hosting && !lobby && configured) { private_cookie = 0; InterlockedExchange(&mods_tick_now, 1); }   /* (F9 Apply on Join: re-check the host's mods) */
         result = NET_SWITCH_DONE;   /* (as it is) */
+    }
     else if (ldn_busy()) result = NET_SWITCH_BUSY;
     else {
         leave();

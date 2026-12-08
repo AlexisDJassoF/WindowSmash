@@ -16,7 +16,7 @@
 
 #include "mod_scan.h"
 
-#define NORMALIZE_VERSION 3   /* (raise it when a rule changes: the reports kept are made again; 2: game databases; 3: empty files, undeclared new textures, old-version .prc) */
+#define NORMALIZE_VERSION 5   /* (raise it when a rule changes: the reports kept are made again; 2: game databases; 3: empty files, undeclared new textures, old-version .prc; 4: config.txt JSON fallback; 5: missing .numshexb with extra meshes) */
 
 enum { NF_APPLIED, NF_FIXABLE, NF_WARNING };
 enum { NFIX_NONE, NFIX_RENAME, NFIX_REPLACE, NFIX_ADD, NFIX_HIDE };
@@ -33,8 +33,9 @@ enum {
     NR_EMPTY,          /* a 0-byte file (damaged/incomplete download): cannot load */
     NR_MISSING_TEX,    /* a .numatb naming a new .nutexb not listed in config.json: can hang match loading */
     NR_OLD_PRC,        /* a .prc missing keys from this game version: can hang match loading */
+    NR_MISSING_MESHEX, /* a .numshb with more meshes than the game's .numshexb and no .numshexb of its own */
 };
-#define NR_LAST NR_OLD_PRC
+#define NR_LAST NR_MISSING_MESHEX
 
 typedef struct ModFinding {
     int file;          /* the mod's path index (ModInfo.paths), -1 none */

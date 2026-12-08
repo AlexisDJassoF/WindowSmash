@@ -43,7 +43,9 @@ static const char *num(const char *p, double *v) {   /* a number at p, and where
     return end;
 }
 
-static uint64_t parity_body(const char *fighter, int color) { return !strcmp(fighter, "inkling") ? 1 + (uint64_t)(color & 1) : 0; }
+static uint64_t parity_body(const char *fighter, int color) {
+    return (!strcmp(fighter, "inkling") || !strcmp(fighter, "wiifit")) ? 1 + (uint64_t)(color & 1) : 0;
+}
 
 /* TEST_GAME_DIR: the game's files (mod_game_file_hook), each at <dir>/<its path> */
 static void *game_file(const char *path, uint64_t *size) {

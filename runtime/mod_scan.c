@@ -590,7 +590,7 @@ static void walk(ModInfo *m, const char *dir, const char *rel, int depth) {
         if (S_ISDIR(st.st_mode)) walk(m, full, sub, depth + 1);
         else if (S_ISREG(st.st_mode)) {
             if (!*rel) {   /* at the top: the mod's own files (info.toml, preview.png, config.json...) */
-                if (!strcasecmp(e->d_name, "config.json")) m->has_config = 1;
+                if (!strcasecmp(e->d_name, "config.json") || !strcasecmp(e->d_name, "config.txt")) m->has_config = 1;
                 if (!strcasecmp(e->d_name, "preview.png")) snprintf(m->preview, sizeof m->preview, "%s", e->d_name);
                 continue;
             }
@@ -983,13 +983,16 @@ typedef struct { char *path, *dir; } NewFile;
 static int read_new_files_root(const char *root, const ModInfo *m, NewFile **out) {
     *out = NULL;
     if (!m->has_config) return 0;
-    char dirname[4096], file[4352];
+    char dirname[4096], file[4352], fallback[4352];
     snprintf(dirname, sizeof dirname, "%s/%s", root, m->dir);
-    file[0] = 0;
+    file[0] = fallback[0] = 0;
     DIR *d = opendir(dirname);
-    for (struct dirent *e; d && (e = readdir(d));)
+    for (struct dirent *e; d && (e = readdir(d));) {
         if (!strcasecmp(e->d_name, "config.json")) snprintf(file, sizeof file, "%s/%s", dirname, e->d_name);
+        else if (!strcasecmp(e->d_name, "config.txt")) snprintf(fallback, sizeof fallback, "%s/%s", dirname, e->d_name);
+    }
     if (d) closedir(d);
+    if (!*file && *fallback) snprintf(file, sizeof file, "%s", fallback);
     FILE *f = *file ? fopen(file, "rb") : NULL;
     if (!f) return 0;
     char *text = NULL;
@@ -1086,10 +1089,25 @@ static void moved_dir(const char *dest, char *dir, size_t n) {
         }
 }
 
-/* A move of mod m that puts a color where the game's fighter has another body (a girl's Inkling on a
- * boy's color: the fight's loading hangs): the first such color, else -1 */
+/* Fighters whose cross-body color moves are supported by cloning the source color's vanilla body,
+ * motion, camera, and voice in mod_arc.c (e.g. Inkling girl c00/2/4/6 <-> boy c01/3/5/7). */
+static int cross_body_ok(const char *fighter) {
+    return fighter && !strcmp(fighter, "inkling");
+}
+
+static uint8_t cross_body_source(const ModInfo *m, int from, int to) {
+    if (!cross_body_ok(m->fighter) || from < 0 || from >= MOD_COLORS || to < 0 || to >= MOD_COLORS || from == to) return 0;
+    if (mod_body_hook) {
+        uint64_t a = mod_body_hook(m->fighter, from), b = mod_body_hook(m->fighter, to);
+        if (a && b) return a != b ? (uint8_t)(from + 1) : 0;
+    }
+    return ((from ^ to) & 1) ? (uint8_t)(from + 1) : 0;
+}
+
+/* A move of mod m that puts a color where the game's fighter has another body (unsupported fighter):
+ * the first such color, else -1 */
 static int other_body(const ModInfo *m) {
-    if (!mod_body_hook || !m->fighter[0] || m->fighters != 1) return -1;
+    if (!mod_body_hook || !m->fighter[0] || m->fighters != 1 || cross_body_ok(m->fighter)) return -1;
     for (int c = 0; c < MOD_COLORS; c++) {
         int to = mod_color_to(m, c);
         if (!(m->colors & 1u << c) || to == c) continue;
@@ -1508,6 +1526,30 @@ static int dep_path(const ModInfo *m, const char *p) {
            (m->dep_colors & 1u << c);
 }
 
+/* A per-color effect or trail texture (effect/fighter/<f>/ef_<f>_cXX.eff or
+ * effect/fighter/<f>/trail_cXX/*.nutexb) not listed in config.json's new-dir-files still needs
+ * to load with that fighter color's directory so the native one-slot-effect runtime can register it. */
+static void one_slot_eff_dir(const char *dest, char *dir, size_t n) {
+    if (strncmp(dest, "effect/fighter/", 15)) return;
+    const char *f = dest + 15, *slash = strchr(f, '/');
+    if (!slash || slash == f) return;
+    size_t fl = (size_t)(slash - f);
+    const char *rest = slash + 1;
+    int c = -1;
+    if (!strncmp(rest, "ef_", 3) && !strncmp(rest + 3, f, fl) && rest[3 + fl] == '_') {
+        size_t tl = color_token(rest + 4 + fl, &c);
+        if (!tl || strcmp(rest + 4 + fl + tl, ".eff")) return;
+    } else if (!strncmp(rest, "trail_", 6)) {
+        size_t tl = color_token(rest + 6, &c);
+        const char *file = rest + 6 + tl;
+        size_t flen = tl ? strlen(file) : 0;
+        if (!tl || file[0] != '/' || strchr(file + 1, '/') || flen < 8 || strcmp(file + flen - 7, ".nutexb")) return;
+    } else return;
+    if (c < 0) return;
+    if (c < 100) snprintf(dir, n, "fighter/%.*s/c%02d", (int)fl, f, c);
+    else snprintf(dir, n, "fighter/%.*s/c%d", (int)fl, f, c);
+}
+
 int mod_load_list(const ModList *l, ModArcFile **out) {
     *out = NULL;
     int n = 0, cap = 0;
@@ -1566,6 +1608,7 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
                     dir[strlen(dir) > 2 ? strlen(dir) - 2 : 0] = 0;
                 }
             if (!*dir && strcmp(dest, p)) moved_dir(dest, dir, sizeof dir);
+            if (!*dir) one_slot_eff_dir(dest, dir, sizeof dir);
             if (added) snprintf(src, sizeof src, "%s", added_src);
             else {
                 snprintf(src, sizeof src, "%s/%s/%s", l->root, m->dir, m->real[k]);
@@ -1587,6 +1630,12 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
             f->dest = strdup(dest), f->src = strdup(src), f->mod = strdup(m->key), f->dir = *dir ? strdup(dir) : NULL;
             if (!f->dest || !f->src || !f->mod || (*dir && !f->dir)) { free(f->dest); free(f->src); free(f->mod); free(f->dir); break; }
             f->mod_hash = mh, f->bank_id = own_bank;   /* (1: one of its own wanted; the ID is given below) */
+            {
+                char cf[64];
+                int orig_c = -1;
+                if (m->fighter[0] && mod_path_color(p, cf, sizeof cf, &orig_c) && !strcmp(cf, m->fighter))
+                    f->body_from = cross_body_source(m, orig_c, mod_color_to(m, orig_c));
+            }
             f->size = (uint64_t)st.st_size;
             f->mtime = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
             n++;
@@ -1605,6 +1654,7 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
             char dest[2048], src[4096], dir[1100] = "";
             mod_dest_path(m, x->dest, dest, sizeof dest);
             if (strcmp(dest, x->dest)) moved_dir(dest, dir, sizeof dir);
+            if (!*dir) one_slot_eff_dir(dest, dir, sizeof dir);
             snprintf(src, sizeof src, "%s/%s/%s", l->root, m->dir, m->real[x->src]);
             struct stat st;
             if (stat(src, &st) || !S_ISREG(st.st_mode) || !st.st_size) continue;
@@ -1618,6 +1668,7 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
             f->dest = strdup(dest), f->src = strdup(src), f->mod = strdup(m->key), f->dir = *dir ? strdup(dir) : NULL;
             if (!f->dest || !f->src || !f->mod || (*dir && !f->dir)) { free(f->dest); free(f->src); free(f->mod); free(f->dir); break; }
             f->mod_hash = mh, f->bank_id = own_bank;
+            f->body_from = cross_body_source(m, x->color, mod_color_to(m, x->color));
             f->size = (uint64_t)st.st_size;
             f->mtime = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
             n++;
@@ -1781,7 +1832,7 @@ int mod_can_move(const ModList *l, int i, int delta) {
         if (m->colors & 1u << c) {
             int to = mod_color_to(m, c) + delta;
             if (to < 0 || to >= MOD_COLORS) return 0;
-            if (mod_body_hook && to != c) {   /* (another body there: not that color) */
+            if (mod_body_hook && to != c && !cross_body_ok(m->fighter)) {   /* (another body there: not that color) */
                 uint64_t a = mod_body_hook(m->fighter, c), b = mod_body_hook(m->fighter, to);
                 if (a && b && a != b) return 0;
             }
@@ -1828,7 +1879,7 @@ int mod_move(ModList *l, int i, int delta, char *err, size_t n) {
 
 /* Whether the game's body of the fighter's color to is the one color from was made for */
 static int same_body(const char *fighter, int from, int to) {
-    if (!mod_body_hook || from == to) return 1;
+    if (!mod_body_hook || from == to || cross_body_ok(fighter)) return 1;
     uint64_t a = mod_body_hook(fighter, from), b = mod_body_hook(fighter, to);
     return !a || !b || a == b;
 }

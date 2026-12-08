@@ -22,7 +22,7 @@
 
 static ModLock lock = MOD_LOCK_INIT;
 static RoomPrefs prefs = {ROOM_MODS_ASK, ROOM_MIRROR, "", ""};
-static int stage = RM_IDLE, lobby, sel = 1, mode, after_kind, preparing, prepared;
+static int stage = RM_IDLE, lobby, in_game, sel = 1, mode, after_kind, preparing, prepared;
 static uint32_t host;
 static Manifest man;
 static int have_man;
@@ -34,7 +34,7 @@ static FetchFile *queue;
 static FetchOrigin *origins;
 static int nqueue, norigins, reachable;
 static char cache[600], blobs[700], note[240], status_line[200];
-static volatile int pending;
+static volatile int pending, pending_lobby;
 static volatile uint32_t pending_host;
 static int failed_mods;
 static char failed[8][160];
@@ -65,6 +65,11 @@ static int ready_paths(void) {   /* (lock held) the paths, from the defaults if 
         prefs.room_mods = s.room_mods;
         prefs.mode = mode = s.room_mods_mode == ROOM_MODE_OVERLAY ? ROOM_OVERLAY : ROOM_MIRROR;
     }
+    if (!prefs.hash_cache[0]) {
+        const char *root = getenv("SSBU_DATA_ROOT");
+        if (root) snprintf(prefs.hash_cache, sizeof prefs.hash_cache, "%s/cache/mods/hashes.txt", root);
+        else snprintf(prefs.hash_cache, sizeof prefs.hash_cache, "%s/../../cache/mods/hashes.txt", rt_data_dir ? rt_data_dir : ".");
+    }
     mod_cache_dir(prefs.mods_root, cache, sizeof cache);
     mod_cache_blobs(cache, blobs, sizeof blobs);
     return 1;
@@ -82,9 +87,9 @@ void mod_room_tidy(void) {
 }
 
 void mod_room_joined(uint32_t h, int is_lobby) {
-    (void)is_lobby;
     mod_lock(&lock);
     pending_host = h;
+    pending_lobby = is_lobby;
     pending = 1;
     mod_unlock(&lock);
 }
@@ -104,13 +109,13 @@ static void clear(void) {   /* (lock held) what the last host left */
     prepared = 0;
 }
 
-void mod_room_begin(uint32_t h, int is_lobby) {
+static void begin_room(uint32_t h, int is_lobby, int live) {
     mod_lock(&lock);
     ready_paths();
     clear();
-    host = h, lobby = is_lobby, sel = 1, mode = prefs.mode;
+    host = h, lobby = is_lobby, in_game = live, sel = 1, mode = prefs.mode, pending = 0;
     if (prefs.room_mods == ROOM_MODS_NEVER) {   /* (not even asked) */
-        stage = is_lobby ? RM_IDLE : RM_READY;
+        stage = live ? RM_IDLE : RM_READY;
         mod_unlock(&lock);
         return;
     }
@@ -118,6 +123,8 @@ void mod_room_begin(uint32_t h, int is_lobby) {
     mod_unlock(&lock);
     mod_ask(h ? h : BROADCAST, is_lobby);
 }
+
+void mod_room_begin(uint32_t h, int is_lobby) { begin_room(h, is_lobby, is_lobby); }
 
 int mod_room_stage(void) {
     mod_lock(&lock);
@@ -128,7 +135,7 @@ int mod_room_stage(void) {
 
 int mod_room_busy(void) {
     mod_lock(&lock);
-    int b = stage == RM_DIALOG || stage == RM_AFTER || (!lobby && stage == RM_FETCHING);
+    int b = stage == RM_DIALOG || stage == RM_AFTER || (!in_game && stage == RM_FETCHING);
     mod_unlock(&lock);
     return b;
 }
@@ -215,7 +222,7 @@ static void fetch_done(int cancelled) {
         mod_reconcile(&man, index_, blobs, &own, rec);   /* (what is still missing) */
         return;
     }
-    if (lobby) { after_kind = AFTER_LOBBY; stage = RM_AFTER; sel = 0; return; }
+    if (in_game) { after_kind = AFTER_LOBBY; stage = RM_AFTER; sel = 0; return; }
     if (failed_mods) { after_kind = AFTER_FAILED; stage = RM_AFTER; sel = 0; return; }
     choose();
     stage = RM_READY;
@@ -225,9 +232,10 @@ void mod_room_tick(void) {
     mod_lock(&lock);
     if (pending && (stage == RM_IDLE || stage == RM_READY)) {
         uint32_t h = pending_host;
+        int is_l = pending_lobby;
         pending = 0;
         mod_unlock(&lock);
-        mod_room_begin(h, 1);
+        begin_room(h, is_l, 1);
         mod_lock(&lock);
     }
     if (stage == RM_ASKING && !have_man && !preparing) {
@@ -236,30 +244,34 @@ void mod_room_tick(void) {
         if (s == MQ_GOT) {
             have_man = 1;
             mod_ask_stop();
-            if (!man.nmods) { stage = lobby ? RM_IDLE : RM_READY; mani_free(&man); have_man = 0; }   /* (a host without mods: as before) */
+            if (!man.nmods) { stage = in_game ? RM_IDLE : RM_READY; mani_free(&man); have_man = 0; }   /* (a host without mods: as before) */
             else { preparing = 1; if (!mod_thread(prepare_thread, NULL)) { preparing = 0; prepared = -1; } }
         } else if (s == MQ_NONE || s == MQ_BAD || s == MQ_IDLE) {
             if (s == MQ_BAD) snprintf(note, sizeof note, "!The room's mod list was refused: %s", err);
-            stage = lobby ? RM_IDLE : RM_READY;
+            stage = in_game ? RM_IDLE : RM_READY;
             mod_ask_stop();
         }
     }
     if (stage == RM_ASKING && have_man && prepared) {
-        if (prepared < 0) { stage = lobby ? RM_IDLE : RM_READY; snprintf(note, sizeof note, "!Out of memory for the room's mods"); }
+        if (prepared < 0) { stage = in_game ? RM_IDLE : RM_READY; snprintf(note, sizeof note, "!Out of memory for the room's mods"); }
         else {
             reachable = mod_sync_reachable(host);
-            if (prefs.room_mods == ROOM_MODS_ALWAYS && (rec->files || rec->news || rec->changed)) start_fetch();
+            if (in_game && loaded_already() && !rec->news && !rec->changed && !rec->files && !rec->moved && !rec->removed) {
+                stage = RM_IDLE;   /* (this start already loaded this host's mods in this mode) */
+            } else if (prefs.room_mods == ROOM_MODS_ALWAYS && (rec->files || rec->news || rec->changed)) start_fetch();
             else if (!rec->dialog) {   /* (as last time, moved or dropped: applied by itself) */
                 write_index();
                 char moved[64] = "";
                 if (rec->moved) snprintf(moved, sizeof moved, ", %d moved", rec->moved);
                 snprintf(note, sizeof note, "%s's room: %d mod%s as last time%s", man.host, rec->same + rec->moved, rec->same + rec->moved == 1 ? "" : "s", moved);
-                if (!lobby) { choose(); stage = RM_READY; }
+                if (!in_game) { choose(); stage = RM_READY; }
                 else if (loaded_already() || !(rec->same + rec->moved)) stage = RM_IDLE;
                 else { after_kind = AFTER_READY; stage = RM_AFTER; sel = 0; }
             } else if (prefs.room_mods == ROOM_MODS_ALWAYS && !rec->files) {   /* (only warnings: nothing to agree to) */
                 write_index();
-                if (!lobby) { choose(); stage = RM_READY; } else { after_kind = AFTER_READY; stage = RM_AFTER; sel = 0; }
+                if (!in_game) { choose(); stage = RM_READY; }
+                else if (loaded_already()) stage = RM_IDLE;
+                else { after_kind = AFTER_READY; stage = RM_AFTER; sel = 0; }
             } else { stage = RM_DIALOG; sel = 1; }
         }
     }
@@ -279,7 +291,7 @@ static int buttons(void) {   /* (lock held) */
 }
 
 static int decline(void) {   /* Play without them (lock held) */
-    stage = lobby ? RM_IDLE : RM_READY;
+    stage = in_game ? RM_IDLE : RM_READY;
     fprintf(stderr, "[mods] %s's room mods: not used (Play without them)\n", have_man ? man.host : "?");
     return RM_EV_PLAY;
 }
@@ -290,7 +302,7 @@ static int press(int b) {   /* (lock held) */
             if (!lobby && !reachable && !rec->origin && rec->files > rec->own) { snprintf(note, sizeof note, "!The host cannot give its files"); return RM_EV_NONE; }
             if (lobby && !reachable && !rec->origin && rec->files > rec->own) { snprintf(note, sizeof note, "!No direct connection with the host: these cannot be downloaded"); return RM_EV_NONE; }
             start_fetch();
-            return lobby ? RM_EV_PLAY : RM_EV_NONE;   /* (the lobby: behind the game) */
+            return in_game ? RM_EV_PLAY : RM_EV_NONE;   /* (in-game: download behind the game) */
         }
         if (b == 1) return decline();
         if (b == 2) { stage = RM_IDLE; return RM_EV_MENU; }
@@ -320,7 +332,7 @@ static int press(int b) {   /* (lock held) */
 int mod_room_event(int ev) {
     mod_lock(&lock);
     int r = RM_EV_NONE, nb = buttons();
-    if (stage == RM_FETCHING && !lobby) {
+    if (stage == RM_FETCHING && !in_game) {
         if (ev == MENU_BACK) mod_fetch_cancel();   /* (back to the dialog once it has stopped) */
     } else if (nb) {
         int mode_row = stage == RM_DIALOG;
@@ -396,7 +408,7 @@ void mod_room_view(RoomView *v) {
     mod_lock(&lock);
     char host_name[MANI_NAME + 1] = "?";
     if (have_man) mod_ascii(man.host, host_name, sizeof host_name);
-    if (stage == RM_ASKING && !lobby) {
+    if (stage == RM_ASKING && !in_game) {
         v->show = 1;
         snprintf(v->title, sizeof v->title, "Joining the room...");
         line(v, 'i', "Asking the host which mods it plays with");
@@ -432,7 +444,7 @@ void mod_room_view(RoomView *v) {
         if (rec->files > rec->own) {
             if (rec->origin) line(v, 'i', "Some come from where they are published: that site sees your IP address. The rest from the host");
             else if (!reachable && lobby) line(v, '!', "No direct connection with the host: these cannot be downloaded");
-            else line(v, 'i', "Downloaded from the host%s", lobby ? ", while you play; then the game starts again with them" : "");
+            else line(v, 'i', "Downloaded from the host%s", in_game ? ", while you play; then the game starts again with them" : "");
         }
         if (note[0]) line(v, note[0] == '!' ? '!' : 'i', "%s", note + (note[0] == '!'));
         v->mode_row = 1;
@@ -447,7 +459,7 @@ void mod_room_view(RoomView *v) {
     } else if (stage == RM_FETCHING) {
         FetchStatus st;
         mod_fetch_status(&st);
-        v->show = lobby ? 2 : 1;   /* (the lobby: a line over the game, not a panel) */
+        v->show = in_game ? 2 : 1;   /* (in-game: a line over the game, not a panel) */
         snprintf(v->title, sizeof v->title, "Downloading %s's room mods", host_name);
         char done[32], total[32];
         size_text(st.done, done, sizeof done);
@@ -456,7 +468,7 @@ void mod_room_view(RoomView *v) {
         if (st.paused) snprintf(v->status, sizeof v->status, "%s of %s - the host is in a fight: it goes on after it", done, total);
         else snprintf(v->status, sizeof v->status, "%s of %s, file %d of %d%s", done, total, st.files_done + 1 > st.files ? st.files : st.files_done + 1,
                       st.files, st.failed ? " (some failed)" : "");
-        if (!lobby) line(v, 'i', "Back cancels (what has come is kept); Select+Start held goes back to the menu");
+        if (!in_game) line(v, 'i', "Back cancels (what has come is kept); Select+Start held goes back to the menu");
     } else if (stage == RM_AFTER) {
         v->show = 1;
         if (after_kind == AFTER_FAILED) {
@@ -469,7 +481,8 @@ void mod_room_view(RoomView *v) {
         } else {
             snprintf(v->title, sizeof v->title, after_kind == AFTER_READY ? "%s's room mods are here" : "%s's room mods are downloaded", host_name);
             for (int i = 0; i < failed_mods; i++) line(v, 'x', "%s", failed[i]);
-            line(v, 'i', "They are used when the game starts again: you come back to the Network page, then join the room again");
+            line(v, 'i', lobby ? "They are used when the game starts again: you come back to the Network page, then join the room again"
+                               : "They are used when the game starts again: the game restarts directly into this room with them");
             if (note[0] && after_kind == AFTER_READY) line(v, 'i', "%s", note);
             v->nbuttons = 2;
             snprintf(v->buttons[0], sizeof v->buttons[0], "Restart and rejoin");

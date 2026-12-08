@@ -510,13 +510,16 @@ class ModMenuTests(unittest.TestCase):
         self.assertIn('inkling.c06 = "c04"', (self.mods / 'windowsmash.toml').read_text())
 
     def test_a_move_keeps_the_body(self):
-        # Inkling's even colors are the girl, the odd ones the boy (their skeletons and animations): a
-        # girl's skin moved to c05 hung the fight's loading. Left from c06 passes over c05, to c04.
+        # Multi-body fighters without cross-body cloning (e.g. Wii Fit: even=female, odd=male) skip the
+        # other body; Inkling supports cross-body cloning so girl c06 can move onto boy c05.
+        self.mod('Trainer', ['fighter/wiifit/model/body/c06/model.numdlb'])
+        out = self.page('wiifit', 'zla', TEST_BODY_PARITY='1')
+        self.assertEqual(out['mods'][0].split(':')[2:4], ['wiifit', 'c04'])
+        out = self.page('wiifit', 'zrrrr', TEST_BODY_PARITY='1')   # (from c04: c06, then nothing further of hers)
+        self.assertEqual(out['moving'], '1 2')
         self.mod('Splatsune', ['fighter/inkling/model/body/c06/model.numdlb'])
         out = self.page('inkling', 'zla', TEST_BODY_PARITY='1')
-        self.assertEqual(out['mods'][0].split(':')[2:4], ['inkling', 'c04'])
-        out = self.page('inkling', 'zrrrr', TEST_BODY_PARITY='1')   # (from c04: c06, then nothing further of hers)
-        self.assertEqual(out['moving'], '1 2')
+        self.assertEqual(out['mods'][0].split(':')[2:4], ['inkling', 'c05'])
 
     def test_color_from_the_folder_name(self):
         self.skin('palutena-frieren-c06')
@@ -913,8 +916,8 @@ class ModMenuTests(unittest.TestCase):
         out = self.page('mario', 'rddz')
         self.assertEqual(out['moving'], '0 0')
         self.assertEqual(out['note'], '!Its color 3 is off: turn it on first to move it')
-        self.mod('Inks', [f'fighter/inkling/model/body/c{c:02d}/model.numdlb' for c in (0, 2)])
-        out = self.page('inkling', 'rddz' + 'r', TEST_BODY_PARITY='1')   # (its c02 alone: c03 is the other body)
+        self.mod('Fits', [f'fighter/wiifit/model/body/c{c:02d}/model.numdlb' for c in (0, 2)])
+        out = self.page('wiifit', 'rddz' + 'r', TEST_BODY_PARITY='1')   # (its c02 alone: c03 is the other body)
         self.assertEqual(out['slot'], '2 4')
 
     def test_a_click_on_a_color_moves_the_one_chosen(self):
@@ -1253,6 +1256,26 @@ class ModMenuTests(unittest.TestCase):
         icons = self.page('mario')['rows'][0].split('|')[4:12]
         self.assertTrue(icons[6].endswith('/Z Pack/ui/replace/chara/chara_2/chara_2_mario_00.bntx'), icons[6])   # (A's off: Z's there)
         self.assertTrue(icons[5].endswith('/A Pack/ui/replace/chara/chara_2/chara_2_mario_05.bntx'), icons[5])
+
+    def test_moved_color_over_off_color_shows_right_preview(self):
+        # Multi-slot mod with c01 off and c05 moved into c01: top bar icon, card preview, and
+        # accordion row preview must show c05's portrait (not the disabled c01's portrait).
+        self.mod('Multi', [f'fighter/mario/model/body/c{c:02d}/model.numdlb' for c in (1, 5)] +
+                 [f'ui/replace/chara/chara_2/chara_2_mario_{c:02d}.bntx' for c in (1, 5)] +
+                 [f'ui/replace/chara/chara_3/chara_3_mario_{c:02d}.bntx' for c in (1, 5)])
+        (self.mods / 'windowsmash.toml').write_text('[mod."Multi"]\nmario.c01 = "off"\nmario.c05 = "c01"\n')
+        out = self.page('mario')
+        icons = out['rows'][0].split('|')[4:12]
+        self.assertTrue(icons[1].endswith('/Multi/ui/replace/chara/chara_2/chara_2_mario_05.bntx'), icons[1])
+        detail_preview = out['rows'][-2].split(' | ')[7]
+        self.assertIn('/Multi/ui/replace/chara/chara_3/chara_3_mario_05.bntx', detail_preview)
+        # Opening accordion: row for c01 (off) shows c01's own portrait, row for c05 (moved to c01) shows c05's
+        out_r1 = self.page('mario', 'rd')
+        out_r2 = self.page('mario', 'rdd')
+        previews = {out_r1['acc'].split()[0]: out_r1['rows'][-2].split(' | ')[7],
+                    out_r2['acc'].split()[0]: out_r2['rows'][-2].split(' | ')[7]}
+        self.assertIn('/Multi/ui/replace/chara/chara_3/chara_3_mario_01.bntx', previews['1'])
+        self.assertIn('/Multi/ui/replace/chara/chara_3/chara_3_mario_05.bntx', previews['5'])
 
 if __name__ == '__main__':
     unittest.main()

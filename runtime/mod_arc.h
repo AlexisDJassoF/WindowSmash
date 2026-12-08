@@ -22,6 +22,7 @@ typedef struct ModArcFile {
     uint64_t mod_hash;  /* its mod's content hash (mod_normalize.h), for a bank of the mod's own */
     uint32_t bank_id;   /* a .nus3bank served with a BINF of its own: this ID and its path's name (mod-normalizer
                          * decision 6); 0 the rule of the game's name and ID */
+    uint8_t body_from;  /* 1..8: moved across different bodies from color (body_from - 1), e.g. Inkling girl <-> boy; 0 none */
 } ModArcFile;
 
 typedef struct ModArcIO {

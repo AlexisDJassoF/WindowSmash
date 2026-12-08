@@ -43,6 +43,8 @@ u64 rt_clock_ns(void);                                 /* monotonic time on the 
 u64 rt_guest_copy(const void *data, size_t size);      /* permanent guest-visible copy (e.g. a string) */
 u64 rt_native(GuestFn *fn, const char *name);          /* guest address for a native function */
 u64 rt_symbol(const char *name);                       /* guest address of an exported symbol, or 0 */
+GuestFn *rt_hook_code(u64 guest_addr, GuestFn *wrapper); /* replace a guest code entry; returns original or NULL */
+u64 rt_module_base(const char *name, const char **build_id); /* base address and build_id of a loaded module, or 0 */
 const char *rt_describe(u64 guest_addr, char *buf, size_t n);   /* "module+0x1234" */
 void rt_backtrace(void);
 void rt_backtrace_thread(HANDLE thread, int max_frames);   /* another thread's guest frames */

@@ -17,7 +17,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* (net_relay.c's thread) A lobby's room just entered: its host, at that address. */
+/* (net_relay.c's thread) A room just joined while the game runs: its host (or 0 for a private room's
+ * broadcast) and whether it is an online lobby room (1) or a private room (0). */
 void mod_room_joined(uint32_t host, int lobby);
 
 /* Where things are and what netplay.ini says, before anything else (the menu, the game's start) */

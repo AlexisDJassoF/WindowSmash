@@ -64,9 +64,10 @@ static void net_part(const ModRoute *to, const void *p, size_t n) { (void)to; pu
 
 int main(int argc, char **argv) {
     if (argc < 4) return 2;
-    int lobby = 0, pref = ROOM_MODS_ASK, overlay = 0;
+    int lobby = 0, joined_private = 0, pref = ROOM_MODS_ASK, overlay = 0;
     for (int i = 4; i < argc; i++) {
         lobby |= !strcmp(argv[i], "lobby") || !strcmp(argv[i], "gameplay-lobby");
+        joined_private |= !strcmp(argv[i], "private-live");
         if (!strcmp(argv[i], "never")) pref = ROOM_MODS_NEVER;
         if (!strcmp(argv[i], "always")) pref = ROOM_MODS_ALWAYS;
         overlay |= !strcmp(argv[i], "overlay");
@@ -94,6 +95,7 @@ int main(int argc, char **argv) {
     snprintf(p.hash_cache, sizeof p.hash_cache, "%s/../hashes.txt", argv[2]);
     mod_room_setup(&p);
     if (lobby) mod_room_joined(HOST_IP, 1);
+    else if (joined_private) mod_room_joined(0, 0);
     else mod_room_begin(0, 0);
     for (const char *s = argv[3]; *s; s++) {
         int ev = -1, r = RM_EV_NONE;

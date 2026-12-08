@@ -22,6 +22,8 @@ void net_discover_start(void) {}
 void net_discover_stop(void) {}
 void net_discover_refresh(void) {}
 int net_switch(void) { return NET_SWITCH_DONE; }
+void net_room_mods_handled(void) {}
+int net_lobby(void) { return 0; }
 void display_show_notice(const char *text, unsigned ms) { (void)text; (void)ms; }
 void overlay_menu_over(int on) { (void)on; }
 void overlay_menu_tabs(float *x0, float *w, int *count) { *x0 = *w = 0; *count = 0; }

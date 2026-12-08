@@ -15,7 +15,7 @@ CC = shutil.which('clang') or shutil.which('cc') or shutil.which('gcc')
 VOICE = 'sound/bank/fighter_voice'
 APPLIED, FIXABLE, WARNING = 0, 1, 2
 NONE, RENAME, REPLACE, ADD, HIDE = range(5)
-REGION, NO_SLOT, OWN_BANK, TRACKS, DAMAGED, ALL_COLORS, CHEER, DATABASE, EMPTY, MISSING_TEX, OLD_PRC = range(1, 12)
+REGION, NO_SLOT, OWN_BANK, TRACKS, DAMAGED, ALL_COLORS, CHEER, DATABASE, EMPTY, MISSING_TEX, OLD_PRC, MISSING_MESHEX = range(1, 13)
 
 
 def section(magic, data):
@@ -243,12 +243,14 @@ class NormalizeTests(unittest.TestCase):
         self.mod('Half', {'fighter/mario/model/body/c00/model.numdlb': b''})
         self.assertEqual([f[1] for f in self.report()['Half']], [EMPTY])
 
-        # 2. Material naming a new texture missing from config.json (and cleared once added)
+        # 2. Material naming a new texture missing from config.json (cleared once added via config.txt or config.json)
         mat = 'fighter/inkling/model/body/c06/model.numatb'
         tex = 'fighter/inkling/model/body/c06/def_inkling_new_emi.nutexb'
         self.mod('NoCfg', {mat: b'\x00' * 16 + b'def_inkling_new_emi\x00' + b'\x00' * 8, tex: b't' * 100})
         self.assertEqual([f[1] for f in self.report()['NoCfg']], [MISSING_TEX])
-        (self.mods / 'NoCfg' / 'config.json').write_text(json.dumps({'new-dir-files': {'fighter/inkling/c06': [tex]}}))
+        (self.mods / 'NoCfg' / 'config.txt').write_text(json.dumps({'new-dir-files': {'fighter/inkling/c06': [tex]}}))
+        self.assertEqual(self.report()['NoCfg'], [])
+        (self.mods / 'NoCfg' / 'config.txt').rename(self.mods / 'NoCfg' / 'config.json')
         self.assertEqual(self.report()['NoCfg'], [])
 
         # 3. .prc from another game version (missing hash40 keys compared to game's .prc)
@@ -260,6 +262,25 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual([f[1] for f in self.report()['OldPrc']], [OLD_PRC])
         self.mod('GoodPrc', {prc: make_prc([11, 22, 33])})
         self.assertEqual(self.report()['GoodPrc'], [])
+
+        # 4. .numshb with more meshes than the game's .numshexb and no sibling .numshexb
+        def make_mshb(cnt):
+            b = bytearray(0xA0)
+            b[0:4] = b'HBSS'
+            b[0x10:0x14] = b'HSEM'
+            struct.pack_into('<Q', b, 0x90, cnt)
+            return bytes(b)
+        def make_mshx(cnt):
+            return struct.pack('<QII', 16, cnt, cnt)
+        msh = 'fighter/pacman/model/bigpacman/c00/model.numshb'
+        hx = 'fighter/pacman/model/bigpacman/c00/model.numshexb'
+        self.put(self.game, hx, make_mshx(1))
+        self.mod('NoMeshEx', {msh: make_mshb(2)})
+        self.assertEqual([f[1] for f in self.report()['NoMeshEx']], [MISSING_MESHEX])
+        self.mod('WithMeshEx', {msh: make_mshb(2), hx: make_mshx(2)})
+        self.assertEqual(self.report()['WithMeshEx'], [])
+        self.mod('FewerMeshes', {msh: make_mshb(1)})
+        self.assertEqual(self.report()['FewerMeshes'], [])
 
     def test_a_fighter_with_a_bank_of_its_own_per_color(self):
         self.mod('Rebecca', {f'{VOICE}/vc_bayonetta_c07.nus3audio': audio(55)})

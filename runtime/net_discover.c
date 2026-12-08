@@ -4,6 +4,7 @@
 typedef int net_discover_unused;   /* (nothing here on Windows) */
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <netdb.h>
 #include <net/if.h>
@@ -67,6 +68,7 @@ static int is_virtual(const char *ifname) {   /* containers' and virtual machine
 
 static u32 outbound_address(void) {   /* the address this PC goes out on, host order (no packet is sent) */
     int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s >= 0) fcntl(s, F_SETFD, FD_CLOEXEC);
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
     a.sin_port = htons(53);
@@ -282,6 +284,7 @@ static void *search(void *unused) {
     (void)unused;
     int s = socket(AF_INET, SOCK_DGRAM, 0);
     if (s < 0) { searching = 0; return NULL; }
+    fcntl(s, F_SETFD, FD_CLOEXEC);
     int yes = 1;
     setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes);
     struct timeval tv = {0, 200000};

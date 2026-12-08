@@ -495,8 +495,24 @@ static const char *pic_name(const char *fighter) {
     return r ? r->portrait : fighter;
 }
 
-/* The mod's own ui/replace[_patch]/chara/chara_<kind>/ file for its color c as loaded (dest): its
+/* The mod's own ui/replace[_patch]/chara/chara_<kind>/ file for its original color orig_c: its
  * key ("file:<path>") into out, 1 if it has one */
+static int mod_picture_orig(const ModMenu *m, const ModInfo *x, int kind, int orig_c, char *out, unsigned n) {
+    char want[16];
+    snprintf(want, sizeof want, "/chara_%d/", kind);
+    for (int i = 0; i < x->npaths; i++) {
+        const char *p = x->paths[i];
+        char f[64];
+        int c;
+        if (!strstr(p, want) || !mod_path_color(p, f, sizeof f, &c) || strcmp(f, x->fighter) || c != orig_c) continue;
+        snprintf(out, n, "file:%s/%s/%s", m->l->root, x->dir, x->real ? x->real[i] : p);
+        return 1;
+    }
+    return 0;
+}
+
+/* The mod's own ui/replace[_patch]/chara/chara_<kind>/ file for the enabled color that loads at
+ * destination slot dest (skipping colors turned off so a moved color never collides with an off one) */
 static int mod_picture(const ModMenu *m, const ModInfo *x, int kind, int dest, char *out, unsigned n) {
     char want[16];
     snprintf(want, sizeof want, "/chara_%d/", kind);
@@ -505,7 +521,7 @@ static int mod_picture(const ModMenu *m, const ModInfo *x, int kind, int dest, c
         char f[64];
         int c;
         if (!strstr(p, want) || !mod_path_color(p, f, sizeof f, &c) || strcmp(f, x->fighter) || c >= MOD_COLORS) continue;
-        if (mod_color_to(x, c) != dest) continue;
+        if (!(x->colors & 1u << c) || mod_color_to(x, c) != dest) continue;
         snprintf(out, n, "file:%s/%s/%s", m->l->root, x->dir, x->real ? x->real[i] : p);
         return 1;
     }
@@ -612,7 +628,9 @@ static void open_tile(ModMenu *m, int tile);
 static void findings_list(const ModReport *r, int kind, char *out, unsigned n) {
     static const char *const RULE[] = {"", "region suffix (+us_en...)", "voice of no color", "a sound bank of its own", "sounds missing",
                                        "a damaged sound file", "files for every color", "a crowd cheer", "game databases it cannot fill",
-                                       "an empty file", "a texture missing from config.json", "a param file for another game version"};
+                                       "an empty file", "a texture missing from config.json", "a param file for another game version",
+                                       "a model missing .numshexb"};
+    _Static_assert(sizeof RULE / sizeof RULE[0] == NR_LAST + 1, "RULE table out of sync with NR_LAST");
     int count[NR_LAST + 1] = {0};
     for (int i = 0; i < r->n; i++)
         if (r->v[i].kind == kind && r->v[i].rule > 0 && r->v[i].rule <= NR_LAST) count[r->v[i].rule]++;
@@ -1241,7 +1259,7 @@ static void card(const ModMenu *m, int i, char *v, unsigned n) {
     char icon[600] = "";
     if (x->fighter[0] && x->colors) {
         int first = __builtin_ctz(x->colors), dest = view_to(m, x, first);
-        if (dest >= 0 && dest < MOD_COLORS && !mod_picture(m, x, 2, mod_color_to(x, first), icon, sizeof icon))
+        if (dest >= 0 && dest < MOD_COLORS && !mod_picture_orig(m, x, 2, first, icon, sizeof icon))
             snprintf(icon, sizeof icon, "arc:ui/replace/chara/chara_2/chara_2_%s_%02d.bntx", pic_name(x->fighter), dest);
     }
     /* '\17', then: enabled (E/D), a warning (!), a skin over another (o), being moved (>), its accordion
@@ -1298,7 +1316,7 @@ static void color_row(const ModMenu *m, int i, int c, char *v, unsigned n) {
     if (off) snprintf(sub, sizeof sub, "left out");
     else if (at != c) snprintf(sub, sizeof sub, "in slot %d%s", at + 1, got[c] ? " - " : "");   /* (moved: where it loads) */
     if (!off && got[c]) snprintf(sub + strlen(sub), sizeof sub - strlen(sub), "gets %d file%s", got[c], got[c] == 1 ? "" : "s");
-    if (!mod_picture(m, x, 2, mod_color_to(x, c), icon, sizeof icon))
+    if (!mod_picture_orig(m, x, 2, c, icon, sizeof icon))
         snprintf(icon, sizeof icon, "arc:ui/replace/chara/chara_2/chara_2_%s_%02d.bntx", pic_name(x->fighter), at);
     snprintf(v, n, "\25%c%c%c\tColor %d\t%s\t%s\t%s", off ? 'D' : 'E', over ? 'o' : ' ', m->moving == MOVING_COLOR && i == m->sel && c == m->slot_at ? '>' : ' ',
              c + 1, sub, off ? "Off" : "On", icon);
@@ -1308,15 +1326,15 @@ static void color_row(const ModMenu *m, int i, int c, char *v, unsigned n) {
  * color, else its preview.png) - "<game's key>|<the mod's key, none: the game's again>|<a note under
  * the mod's side>|<the caption>"; nothing for a mod of no fighter's colors */
 static void preview_field(const ModMenu *m, const ModInfo *x, char *out, unsigned n) {
-    int list[MOD_COLORS], k = x->fighter[0] && x->fighters == 1 ? dest_list(x, list) : 0;
     out[0] = 0;
-    if (!k) return;
-    int src = list[0], dest = list[0] + (m->moving == MOVING_MOD ? m->delta : 0);   /* (its card: its first color) */
-    if (m->moving == MOVING_COLOR) src = mod_color_to(x, m->slot_at), dest = m->slot_to;   /* (the color moved alone) */
-    else if (m->sel_c >= 0 && x->all_colors & 1u << m->sel_c) src = mod_color_to(x, m->sel_c), dest = row_color(x, m->sel_c);   /* (its row's) */
+    if (!x->fighter[0] || x->fighters != 1) return;
+    int orig = -1, dest = -1, list[MOD_COLORS];
+    if (m->moving == MOVING_COLOR) orig = m->slot_at, dest = m->slot_to;   /* (the color moved alone) */
+    else if (m->sel_c >= 0 && x->all_colors & 1u << m->sel_c) orig = m->sel_c, dest = row_color(x, m->sel_c);   /* (its row's) */
+    else if (dest_list(x, list)) dest = list[0] + (m->moving == MOVING_MOD ? m->delta : 0);   /* (its card: its first color) */
     if (dest < 0 || dest >= MOD_COLORS) return;
     char mine[600] = "", caption[96];
-    int has = mod_picture(m, x, 3, src, mine, sizeof mine);
+    int has = orig >= 0 ? mod_picture_orig(m, x, 3, orig, mine, sizeof mine) : mod_picture(m, x, 3, list[0], mine, sizeof mine);
     if (!has && x->preview[0]) snprintf(mine, sizeof mine, "file:%s/%s/%s", m->l->root, x->dir, x->preview), has = 1;   /* (its preview.png instead) */
     snprintf(caption, sizeof caption, "%s - color %d", mod_fighter_name(x->fighter), dest + 1);
     snprintf(out, n, "arc:ui/replace/chara/chara_3/chara_3_%s_%02d.bntx|%s|%s|%s", pic_name(x->fighter), dest, mine, has ? "" : "No portrait", caption);

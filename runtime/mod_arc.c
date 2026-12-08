@@ -24,18 +24,21 @@
 #include "../third_party/zstd/zstd.h"
 
 typedef uint8_t u8;
+typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 
 #define RAW_BLOCK (128u * 1024)
 #define LOW40 ((1ull << 40) - 1)
 #define CACHE_MAGIC "SSBUMODS"
-#define CACHE_VERSION 24  /* (raise it when the table this builds changes; 2: every region of a regional file; 3: sound pairs; 4: models needing new files; 6: new FileData; 7: on, not for sounds; 9: voices on, cheers out; 10: params of another version; 11: last file stays last; 12: new files; 13: their flags; 14: their folder's FileData moved; 15: laid out in index order; 16: in the order the game reads them; 17: a slot something reads is not taken; 18: own files where they are; 19: their voices not regional; 20: bank IDs the game's; 21: their BINF the game's; 22: each color whole; 23: a body by its bones; 24: regional files kept whole on replace and reshare) */
+#define CACHE_VERSION 29  /* (raise it when the table this builds changes; 2: every region of a regional file; 3: sound pairs; 4: models needing new files; 6: new FileData; 7: on, not for sounds; 9: voices on, cheers out; 10: params of another version; 11: last file stays last; 12: new files; 13: their flags; 14: their folder's FileData moved; 15: laid out in index order; 16: in the order the game reads them; 17: a slot something reads is not taken; 18: own files where they are; 19: their voices not regional; 20: bank IDs the game's; 21: their BINF the game's; 22: each color whole; 23: a body by its bones; 24: regional files kept whole on replace and reshare; 25: native one-slot effects and trails patched and indexed in search table; 26: cross-body slot cloning for Inkling; 27: auto .numshexb repair/synthesis, 0-mesh hiding, unlisted .nutexb registration, missing tex/mat fallbacks; 28: fix numshexb AllData name offset 0x60, MeshObject bsphere offset +0x5c, and hdr_tot validation; 29: .numshexb checked by count and names only, its spheres around its meshes, SSBU_MODS_REPAIR switches) */
 
 int mod_arc_from_cache;
 
+static u16 rd16(const u8 *p) { u16 v; memcpy(&v, p, 2); return v; }
 static u32 rd32(const u8 *p) { u32 v; memcpy(&v, p, 4); return v; }
 static u64 rd64(const u8 *p) { u64 v; memcpy(&v, p, 8); return v; }
+static void wr16(u8 *p, u16 v) { memcpy(p, &v, 2); }
 static void wr32(u8 *p, u32 v) { memcpy(p, &v, 4); }
 static void wr64(u8 *p, u64 v) { memcpy(p, &v, 8); }
 static u64 align(u64 v, u64 a) { return (v + a - 1) & ~(a - 1); }
@@ -153,8 +156,7 @@ static int parse(Table *T) {   /* tools/arc.py's layout (smash-arc's names) */
     return T->buckets && o <= T->len;
 }
 
-static long long path_index(const Table *T, const char *path) {
-    u64 h = hash40(path);
+static long long path_index_hash(const Table *T, u64 h) {
     const u8 *b = T->t + T->bucket_table + h % T->buckets * 8;
     u32 start = rd32(b), count = rd32(b + 4);
     for (u64 k = start; k < (u64)start + count && k < T->hash_to_path.count; k++) {
@@ -162,6 +164,17 @@ static long long path_index(const Table *T, const char *path) {
         if ((v & LOW40) == h) return (long long)(v >> 40);
     }
     return -1;
+}
+
+static long long path_index(const Table *T, const char *path) { return path_index_hash(T, hash40(path)); }
+
+/* CRC32 GF(2) linearity: compute hash40(new_pref + suffix) from hash40(old_pref + suffix) where
+ * len(old_pref) == len(new_pref) and len(suffix) == fn_len, without needing the suffix string. */
+static u64 hash40_remap_prefix(u64 old_h, const char *old_pref, const char *new_pref, u32 fn_len) {
+    u32 crc = (u32)(hash40(old_pref) ^ hash40(new_pref));
+    for (u32 i = 0; i < fn_len; i++)
+        for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (crc & 1 ? 0xEDB88320u : 0);
+    return (u64)((old_h & 0xFFFFFFFFull) ^ crc) | ((u64)(strlen(new_pref) + fn_len) << 32);
 }
 
 static long long dir_index(const Table *T, const char *path) {   /* the directory, -1 none */
@@ -233,7 +246,19 @@ typedef struct Build {
      * has its range copied past the table's FileInfo, the new ones after it (as ARCropolis does); its
      * children's FileInfoIndex follow the copies. */
     int new_on;
-    struct Add { int f; u32 d, data; long long pi; } *adds; u32 nadds;
+    /* (mod-model-repairs; SSBU_MODS_REPAIR=0 turns them all off, as before 27) The automatic model
+     * repairs: unlisted .nutexb a material names, .numshexb checked and made from its .numshb, missing
+     * textures; hiding 0-mesh parts (SSBU_MODS_REPAIR_HIDE=0 turns only it off) and invalid materials
+     * of a .numdlb (SSBU_MODS_REPAIR_MAT=0). Off is for comparing: the unlisted .nutexb is what keeps a
+     * model that names one from hanging the load. */
+    int repair_on, hide_on, matfix_on;
+    struct Add {
+        int f; u32 d, data; long long pi;
+        /* When f < 0: a vanilla data.arc file cloned into another slot's directory (cross-body move) */
+        u64 path_h40, ext_h40, parent_h40, file_h40;
+        u32 flags;
+        Where w;
+    } *adds; u32 nadds;
     struct Reloc { u32 d, start, count, to, added; } *relocs; u32 nrelocs;
     u8 *add_infos; u32 nadd_infos;      /* the new files' FileInfo, in the order of adds sorted by directory */
     u8 *new_i2d; u32 nnew_i2d;          /* 12 bytes each */
@@ -515,6 +540,418 @@ static void bank_patch(ModArc *a, Build *B, int f, u32 pi) {
     free(mine);
 }
 
+/* ---- native one-slot effects and trails ------------------------------------------------------ */
+/* Recognise effect/fighter/<f>/ef_<f>_cXX.eff (returns 1) or
+ * effect/fighter/<f>/trail_cXX/<file>.nutexb (returns 2). */
+static int parse_ose_path(const char *dest, char *fighter, size_t fn, int *color) {
+    if (strncmp(dest, "effect/fighter/", 15)) return 0;
+    const char *f = dest + 15, *slash = strchr(f, '/');
+    if (!slash || slash == f) return 0;
+    size_t fl = (size_t)(slash - f);
+    if (fl >= fn) return 0;
+    const char *rest = slash + 1;
+    int kind = 0;
+    const char *cp = NULL;
+    if (!strncmp(rest, "ef_", 3) && !strncmp(rest + 3, f, fl) && rest[3 + fl] == '_' && rest[4 + fl] == 'c') {
+        cp = rest + 5 + fl;
+        kind = 1;
+    } else if (!strncmp(rest, "trail_c", 7)) {
+        cp = rest + 7;
+        kind = 2;
+    } else return 0;
+    size_t nd = 0;
+    int c = 0;
+    while (cp[nd] >= '0' && cp[nd] <= '9') {
+        if (c > 1000) return 0;
+        c = c * 10 + (cp[nd++] - '0');
+    }
+    if (nd < 2 || c < 0 || c >= 256) return 0;
+    if (kind == 1) {
+        if (strcmp(cp + nd, ".eff")) return 0;
+    } else {
+        const char *file = cp + nd;
+        size_t flen = strlen(file);
+        if (file[0] != '/' || strchr(file + 1, '/') || flen < 8 || strcmp(file + flen - 7, ".nutexb")) return 0;
+    }
+    memcpy(fighter, f, fl);
+    fighter[fl] = 0;
+    *color = c;
+    return kind;
+}
+
+static int ends_with_ci(const char *s, size_t len, const char *suf, size_t slen) {
+    if (len < slen) return 0;
+    for (size_t i = 0; i < slen; i++) {
+        u8 a = (u8)s[len - slen + i], b = (u8)suf[i];
+        if (a >= 'A' && a <= 'Z') a = (u8)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (u8)(b + 32);
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+/* Rewrite an EFFN per-color .eff so its c_eff effect names carry "_C<NN>" (leaving model/bone
+ * strings and VFXB untouched). EffectManager's global hash map can then hold multiple skins of
+ * the same fighter simultaneously without colliding with vanilla or each other. */
+static void eff_patch(ModArc *a, Build *B, int f, int color) {
+    const ModArcFile *F = &B->files[f];
+    if (!a->over || F->size < 0x10 || F->size > (64u << 20)) return;
+    u8 *mine = malloc(F->size);
+    if (!mine) return;
+    if (!B->io->mod(B->io->ctx, f, 0, mine, F->size)) { free(mine); return; }
+    if (memcmp(mine, "EFFN", 4)) { free(mine); return; }
+    int16_t c_eff = (int16_t)rd16(mine + 8);
+    int16_t c_a = (int16_t)rd16(mine + 10);
+    int16_t c_c = (int16_t)rd16(mine + 12);
+    int16_t pages = (int16_t)rd16(mine + 14);
+    if (c_eff <= 0 || c_a < 0 || c_c < 0 || pages <= 0) { free(mine); return; }
+    u64 vfxb_off = (u64)pages << 12;
+    u64 str_off = 0x10 + (u64)c_eff * 16 + (u64)c_c * 4 + (u64)c_a;
+    if (vfxb_off + 4 > F->size || str_off >= vfxb_off || memcmp(mine + vfxb_off, "VFXB", 4)) { free(mine); return; }
+
+    char suf[16];
+    int sl = color < 100 ? snprintf(suf, sizeof suf, "_C%02d", color) : snprintf(suf, sizeof suf, "_C%d", color);
+    if (sl <= 0) { free(mine); return; }
+
+    /* Measure the c_eff effect names and the c_a + c_c trailing model/bone names. */
+    u64 pos = str_off, new_eff_bytes = 0;
+    int renamed = 0;
+    for (int i = 0; i < c_eff; i++) {
+        const u8 *nul = memchr(mine + pos, 0, vfxb_off - pos);
+        if (!nul) { free(mine); return; }
+        size_t nl = (size_t)(nul - (mine + pos));
+        int add = !ends_with_ci((const char *)(mine + pos), nl, suf, (size_t)sl);
+        new_eff_bytes += nl + (add ? (size_t)sl : 0) + 1;
+        renamed += add;
+        pos = (u64)(nul - mine) + 1;
+    }
+    u64 eff_end = pos;
+    for (int i = 0; i < (int)c_a + (int)c_c; i++) {
+        const u8 *nul = memchr(mine + pos, 0, vfxb_off - pos);
+        if (!nul) { free(mine); return; }
+        pos = (u64)(nul - mine) + 1;
+    }
+    u64 tail_len = pos - eff_end;
+    u64 new_end = str_off + new_eff_bytes + tail_len;
+    u64 new_vfxb = align(new_end, 0x1000);
+    if (new_vfxb < vfxb_off) new_vfxb = vfxb_off;
+    if ((new_vfxb >> 12) > 0x7fff) { free(mine); return; }
+
+    u64 vfxb_len = F->size - vfxb_off;
+    u64 total = new_vfxb + vfxb_len;
+    u8 *out = calloc(1, total);
+    if (!out) { free(mine); return; }
+    memcpy(out, mine, str_off);
+    wr16(out + 14, (u16)(new_vfxb >> 12));
+    u64 wp = str_off, rp = str_off;
+    for (int i = 0; i < c_eff; i++) {
+        const u8 *nul = memchr(mine + rp, 0, vfxb_off - rp);
+        size_t nl = (size_t)(nul - (mine + rp));
+        memcpy(out + wp, mine + rp, nl);
+        wp += nl;
+        if (!ends_with_ci((const char *)(mine + rp), nl, suf, (size_t)sl)) {
+            memcpy(out + wp, suf, (size_t)sl);
+            wp += (size_t)sl;
+        }
+        out[wp++] = 0;
+        rp += nl + 1;
+    }
+    if (tail_len) memcpy(out + wp, mine + eff_end, tail_len);
+    memcpy(out + new_vfxb, mine + vfxb_off, vfxb_len);
+    free(mine);
+    a->over[f] = out;
+    a->over_size[f] = total;
+    fprintf(stderr, "[mods] %s: %s: one-slot effect (%d effects suffixed with %s)\n", F->mod, F->dest, renamed, suf);
+}
+
+/* Rewrite a per-color trail .nutexb's XNT footer name to append "_C<NN>" in place (64-byte slot). */
+static void trail_patch(ModArc *a, Build *B, int f, int color) {
+    const ModArcFile *F = &B->files[f];
+    if (!a->over || F->size < 0x70 || F->size > (64u << 20)) return;
+    u8 *mine = malloc(F->size);
+    if (!mine) return;
+    if (!B->io->mod(B->io->ctx, f, 0, mine, F->size)) { free(mine); return; }
+    if (memcmp(mine + F->size - 0x70, " XNT", 4) || memcmp(mine + F->size - 8, " XET", 4)) { free(mine); return; }
+    char *nm = (char *)(mine + F->size - 0x6c);
+    size_t nl = strnlen(nm, 63);
+    char suf[16];
+    int sl = color < 100 ? snprintf(suf, sizeof suf, "_C%02d", color) : snprintf(suf, sizeof suf, "_C%d", color);
+    if (!nl || sl <= 0 || nl + (size_t)sl >= 64) { free(mine); return; }
+    if (!ends_with_ci(nm, nl, suf, (size_t)sl)) {
+        memcpy(nm + nl, suf, (size_t)sl);
+        nm[nl + (size_t)sl] = 0;
+    }
+    a->over[f] = mine;
+    a->over_size[f] = F->size;
+    fprintf(stderr, "[mods] %s: %s: one-slot trail texture (\"%s\")\n", F->mod, F->dest, nm);
+}
+
+static int cmp_u64_low40(const void *a, const void *b) {
+    u64 x = *(const u64 *)a & LOW40, y = *(const u64 *)b & LOW40;
+    return x < y ? -1 : x > y;
+}
+
+static int lookup_has_low40(const u64 *arr, u32 n, u64 h) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        u64 v = arr[mid] & LOW40;
+        if (v < h) lo = mid + 1;
+        else if (v > h) hi = mid;
+        else return 1;
+    }
+    return 0;
+}
+
+/* Extend data.arc's file_system_search table with virtual directories
+ * "effect/fighter/<f>_c<NN>" (and ".../trail") so EffectManager::register_eff can load each
+ * patched per-color .eff and its trail_c<NN> .nutexb textures natively.
+ * Returns 1 on success (leaving *out_frame NULL when no one-slot effects are active). */
+static int patch_search_table(const ModArc *a, Build *B, const u8 head[0x38], u8 **out_frame, u64 *out_len) {
+    *out_frame = NULL;
+    *out_len = 0;
+    typedef struct {
+        char fighter[64];
+        int color;
+        int eff_f;
+        int *trails;
+        int ntrails, cap;
+    } OseGroup;
+    OseGroup *G = NULL;
+    int ng = 0, gcap = 0;
+
+    for (u32 x = 0; x < B->nadds; x++) {
+        int f = B->adds[x].f;
+        if (f < 0 || !a->over || !a->over[f]) continue;
+        char fighter[64];
+        int color = -1;
+        int kind = parse_ose_path(B->files[f].dest, fighter, sizeof fighter, &color);
+        if (!kind) continue;
+        int gi = -1;
+        for (int i = 0; i < ng; i++)
+            if (G[i].color == color && !strcmp(G[i].fighter, fighter)) { gi = i; break; }
+        if (gi < 0) {
+            if (ng == gcap) {
+                OseGroup *q = realloc(G, sizeof *G * (size_t)(gcap = gcap ? gcap * 2 : 16));
+                if (!q) goto fail_g;
+                G = q;
+            }
+            gi = ng++;
+            memset(&G[gi], 0, sizeof G[gi]);
+            snprintf(G[gi].fighter, sizeof G[gi].fighter, "%s", fighter);
+            G[gi].color = color;
+            G[gi].eff_f = -1;
+        }
+        if (kind == 1) G[gi].eff_f = f;
+        else {
+            if (G[gi].ntrails == G[gi].cap) {
+                int *q = realloc(G[gi].trails, sizeof *q * (size_t)(G[gi].cap = G[gi].cap ? G[gi].cap * 2 : 4));
+                if (!q) goto fail_g;
+                G[gi].trails = q;
+            }
+            G[gi].trails[G[gi].ntrails++] = f;
+        }
+    }
+    if (!ng) return 1;
+
+    u64 search_off = rd64(head + 0x28);
+    u8 sh[16];
+    if (!search_off || !B->io->arc(B->io->ctx, search_off, sh, sizeof sh)) goto fail_g;
+    u32 dstart = rd32(sh), decomp = rd32(sh + 4), comp = rd32(sh + 8);
+    if (decomp < 0x14) goto fail_g;
+    u8 *cs = malloc(comp ? comp : 1), *raw = malloc(decomp);
+    if (!cs || !raw || !B->io->arc(B->io->ctx, search_off + dstart, cs, comp) ||
+        ZSTD_decompress(raw, decomp, cs, comp) != decomp) {
+        free(cs); free(raw); goto fail_g;
+    }
+    free(cs);
+
+    u32 fcnt = rd32(raw + 8), picnt = rd32(raw + 12), pcnt = rd32(raw + 16);
+    u64 expected = 0x14 + 8ull * fcnt + 32ull * fcnt + 8ull * pcnt + 4ull * picnt + 32ull * pcnt;
+    if (expected != decomp) { free(raw); goto fail_g; }
+
+    u64 off_fl = 0x14;
+    u64 off_f = off_fl + 8ull * fcnt;
+    u64 off_pl = off_f + 32ull * fcnt;
+    u64 off_pi = off_pl + 8ull * pcnt;
+    u64 off_p = off_pi + 4ull * picnt;
+
+    u32 add_f = 0, add_p = 0;
+    for (int i = 0; i < ng; i++) {
+        add_f += 1 + (G[i].ntrails > 0 ? 1 : 0);
+        add_p += 1 + (G[i].eff_f >= 0 ? 1 : 0) + (G[i].ntrails > 0 ? 1 + (u32)G[i].ntrails : 0);
+    }
+
+    u32 nfcnt = fcnt + add_f, npicnt = picnt + add_p, npcnt = pcnt + add_p;
+    u64 *fl = malloc(8ull * nfcnt);
+    u8 *folders = calloc(nfcnt, 32);
+    u64 *pl = malloc(8ull * npcnt);
+    u32 *pi = malloc(4ull * npicnt);
+    u8 *paths = calloc(npcnt, 32);
+    if (!fl || !folders || !pl || !pi || !paths) {
+        free(fl); free(folders); free(pl); free(pi); free(paths); free(raw); goto fail_g;
+    }
+    memcpy(fl, raw + off_fl, 8ull * fcnt);
+    memcpy(folders, raw + off_f, 32ull * fcnt);
+    memcpy(pl, raw + off_pl, 8ull * pcnt);
+    memcpy(pi, raw + off_pi, 4ull * picnt);
+    memcpy(paths, raw + off_p, 32ull * pcnt);
+    free(raw);
+
+    u32 cf = fcnt, cpi = picnt, cp = pcnt;
+    u64 h_parent_root = hash40("effect/fighter");
+    u64 h_ext_eff = hash40("eff"), h_ext_nutexb = hash40("nutexb"), h_trail_name = hash40("trail");
+    u32 added_groups = 0;
+
+    for (int i = 0; i < ng; i++) {
+        char vdir[160], vname[96], vtdir[180];
+        if (G[i].color < 100) snprintf(vname, sizeof vname, "%s_c%02d", G[i].fighter, G[i].color);
+        else snprintf(vname, sizeof vname, "%s_c%d", G[i].fighter, G[i].color);
+        snprintf(vdir, sizeof vdir, "effect/fighter/%s", vname);
+        u64 h_vdir = hash40(vdir);
+        if (lookup_has_low40(fl, fcnt, h_vdir) || lookup_has_low40(pl, pcnt, h_vdir)) continue;
+
+        /* Virtual folder path + folder entry: effect/fighter/<f>_c<NN> */
+        u32 vdir_pi = cpi++, vdir_p = cp++, vdir_fi = cf++;
+        pi[vdir_pi] = vdir_p;
+        pl[vdir_p] = h_vdir | ((u64)vdir_pi << 40);
+        u8 *pe = paths + 32ull * vdir_p;
+        wr64(pe, h_vdir | (0xffffffull << 40));
+        wr64(pe + 8, h_parent_root | (0x400000ull << 40));
+        wr64(pe + 16, hash40(vname));
+        wr64(pe + 24, 0);
+
+        u32 first_child = 0xffffffu, child_count = 0;
+        u32 eff_pi = 0xffffffu, vtdir_pi = 0xffffffu;
+
+        /* Optional virtual trail directory: effect/fighter/<f>_c<NN>/trail */
+        if (G[i].ntrails > 0) {
+            snprintf(vtdir, sizeof vtdir, "%s/trail", vdir);
+            u64 h_vtdir = hash40(vtdir);
+            vtdir_pi = cpi++;
+            u32 vtdir_p = cp++, vtdir_fi = cf++;
+            pi[vtdir_pi] = vtdir_p;
+            pl[vtdir_p] = h_vtdir | ((u64)vtdir_pi << 40);
+            u8 *tde = paths + 32ull * vtdir_p;
+            wr64(tde, h_vtdir | (0xffffffull << 40));
+            wr64(tde + 8, h_vdir | (0x400000ull << 40));
+            wr64(tde + 16, h_trail_name);
+            wr64(tde + 24, 0);
+
+            u32 t_first = 0xffffffu, t_prev_p = 0xffffffu;
+            for (int t = 0; t < G[i].ntrails; t++) {
+                const char *tdest = B->files[G[i].trails[t]].dest;
+                const char *tslash = strrchr(tdest, '/');
+                u32 t_pi = cpi++, t_p = cp++;
+                pi[t_pi] = t_p;
+                u64 h_t = hash40(tdest);
+                pl[t_p] = h_t | ((u64)t_pi << 40);
+                u8 *te = paths + 32ull * t_p;
+                wr64(te, h_t | (0xffffffull << 40));
+                wr64(te + 8, h_vtdir);
+                wr64(te + 16, hash40(tslash ? tslash + 1 : tdest));
+                wr64(te + 24, h_ext_nutexb);
+                if (t_first == 0xffffffu) t_first = t_pi;
+                if (t_prev_p != 0xffffffu) {
+                    u8 *prev = paths + 32ull * t_prev_p;
+                    wr64(prev, (rd64(prev) & LOW40) | ((u64)t_pi << 40));
+                }
+                t_prev_p = t_p;
+            }
+            fl[vtdir_fi] = h_vtdir | ((u64)vtdir_fi << 40);
+            u8 *tf = folders + 32ull * vtdir_fi;
+            wr64(tf, h_vtdir);
+            wr64(tf + 8, h_vdir);
+            wr64(tf + 16, h_trail_name);
+            wr32(tf + 24, t_first);
+            wr32(tf + 28, (u32)G[i].ntrails);
+            first_child = vtdir_pi;
+            child_count++;
+        }
+
+        /* Optional .eff child */
+        if (G[i].eff_f >= 0) {
+            const char *edest = B->files[G[i].eff_f].dest;
+            const char *eslash = strrchr(edest, '/');
+            eff_pi = cpi++;
+            u32 eff_p = cp++;
+            pi[eff_pi] = eff_p;
+            u64 h_e = hash40(edest);
+            pl[eff_p] = h_e | ((u64)eff_pi << 40);
+            u8 *ee = paths + 32ull * eff_p;
+            wr64(ee, h_e | (0xffffffull << 40));
+            wr64(ee + 8, h_vdir);
+            wr64(ee + 16, hash40(eslash ? eslash + 1 : edest));
+            wr64(ee + 24, h_ext_eff);
+            if (vtdir_pi != 0xffffffu) {
+                u8 *tde = paths + 32ull * pi[vtdir_pi];
+                wr64(tde, (rd64(tde) & LOW40) | ((u64)eff_pi << 40));
+            } else first_child = eff_pi;
+            child_count++;
+        }
+
+        fl[vdir_fi] = h_vdir | ((u64)vdir_fi << 40);
+        u8 *vf = folders + 32ull * vdir_fi;
+        wr64(vf, h_vdir);
+        wr64(vf + 8, h_parent_root);
+        wr64(vf + 16, hash40(vname));
+        wr32(vf + 24, first_child);
+        wr32(vf + 28, child_count);
+        added_groups++;
+    }
+
+    for (int i = 0; i < ng; i++) free(G[i].trails);
+    free(G);
+    G = NULL;
+
+    if (!added_groups) {
+        free(fl); free(folders); free(pl); free(pi); free(paths);
+        return 1;
+    }
+
+    qsort(fl, cf, sizeof *fl, cmp_u64_low40);
+    qsort(pl, cp, sizeof *pl, cmp_u64_low40);
+
+    u64 new_sec = 0x14 + 8ull * cf + 32ull * cf + 8ull * cp + 4ull * cpi + 32ull * cp;
+    u8 *ns = malloc(new_sec);
+    u64 sframe_sz = table_frame_size(new_sec), slen = 16 + sframe_sz;
+    u8 *sblob = malloc(slen);
+    if (!ns || !sblob) {
+        free(ns); free(sblob); free(fl); free(folders); free(pl); free(pi); free(paths);
+        return 0;
+    }
+    wr64(ns, new_sec);
+    wr32(ns + 8, cf);
+    wr32(ns + 12, cpi);
+    wr32(ns + 16, cp);
+    u64 wo = 0x14;
+    memcpy(ns + wo, fl, 8ull * cf); wo += 8ull * cf;
+    memcpy(ns + wo, folders, 32ull * cf); wo += 32ull * cf;
+    memcpy(ns + wo, pl, 8ull * cp); wo += 8ull * cp;
+    memcpy(ns + wo, pi, 4ull * cpi); wo += 4ull * cpi;
+    memcpy(ns + wo, paths, 32ull * cp);
+    free(fl); free(folders); free(pl); free(pi); free(paths);
+
+    wr32(sblob, 16);
+    wr32(sblob + 4, (u32)new_sec);
+    wr32(sblob + 8, (u32)sframe_sz);
+    wr32(sblob + 12, (u32)slen);
+    u8 *sfh = sblob + 16;
+    sfh[0] = 0x28, sfh[1] = 0xB5, sfh[2] = 0x2F, sfh[3] = 0xFD, sfh[4] = 0xE0;
+    wr64(sfh + 5, new_sec);
+    put_blocks(sfh + 13, ns, new_sec);
+    free(ns);
+
+    *out_frame = sblob;
+    *out_len = slen;
+    fprintf(stderr, "[mods] one-slot-effect: %u fighter color slots indexed in data.arc search table\n", added_groups);
+    return 1;
+fail_g:
+    for (int i = 0; i < ng; i++) free(G[i].trails);
+    free(G);
+    return 0;
+}
+
 /* Whether file f is byte for byte the data.arc file it replaces (mods often carry unchanged files) */
 static int identical(Build *B, int f, u32 pi) {
     Table *T = &B->T;
@@ -603,9 +1040,11 @@ static int plan_adds(Build *B) {
         u32 folder = (u32)(rd64(dir) >> 40), start = rd32(dir + 0x20), count = rd32(dir + 0x24);
         if (folder >= T->folder_offsets.count || (u64)start + count > T->infos.count) {
             for (u32 x = a0; x < a1; x++) {
-                fprintf(stderr, "[mods] %s: %s: its directory %s cannot take files; not loaded\n", files[B->adds[x].f].mod,
-                        files[B->adds[x].f].dest, files[B->adds[x].f].dir);
-                B->skipped++;
+                if (B->adds[x].f >= 0) {
+                    fprintf(stderr, "[mods] %s: %s: its directory %s cannot take files; not loaded\n", files[B->adds[x].f].mod,
+                            files[B->adds[x].f].dest, files[B->adds[x].f].dir ? files[B->adds[x].f].dir : "(auto)");
+                    B->skipped++;
+                }
             }
             continue;
         }
@@ -680,7 +1119,7 @@ static int plan_adds(Build *B) {
         }
         for (u32 x = a0; x < a1; x++) {
             struct Add *A = &B->adds[x];
-            const ModArcFile *F = &files[A->f];
+            const ModArcFile *F = A->f >= 0 ? &files[A->f] : NULL;
             u32 info = r.to + count + r.added, ii = T->info_indices.count + B->nnew_ii, i2d = T->i2d.count + B->nnew_i2d;
             if ((A->data = fresh_data(B)) == ~0u) return 0;   /* (start + its k, when the folder moved) */
             u8 e_ii[8], e_i2d[12], e_info[16];
@@ -689,11 +1128,12 @@ static int plan_adds(Build *B) {
             u32 pi;
             if (A->pi >= 0) {   /* a data.arc path that no directory loaded: it now names the new file */
                 pi = (u32)A->pi;
-                fprintf(stderr, "[mods] %s: %s: its path was in data.arc already (index %u, FileInfoIndex %llu), no directory loading it\n", F->mod, F->dest, pi,
-                        (unsigned long long)(rd64(E(T, paths, pi)) >> 40));
+                if (F)
+                    fprintf(stderr, "[mods] %s: %s: its path was in data.arc already (index %u, FileInfoIndex %llu), no directory loading it\n", F->mod, F->dest, pi,
+                            (unsigned long long)(rd64(E(T, paths, pi)) >> 40));
                 u8 *path = E(T, paths, pi);
                 wr64(path, (rd64(path) & LOW40) | (u64)ii << 40);
-            } else {            /* path | ii, extension | 0xFFFFFF, parent "dir/", name: as data.arc's */
+            } else if (F) {     /* path | ii, extension | 0xFFFFFF, parent "dir/", name: as data.arc's */
                 const char *slash = strrchr(F->dest, '/'), *dot = strrchr(F->dest, '.');
                 char parent[1100];
                 snprintf(parent, sizeof parent, "%.*s/", slash ? (int)(slash - F->dest) : 0, F->dest);
@@ -704,19 +1144,35 @@ static int plan_adds(Build *B) {
                 wr64(e_path + 24, hash40(slash ? slash + 1 : F->dest));
                 pi = T->paths.count + B->nnew_paths;
                 if (!push(&B->new_paths, &B->nnew_paths, e_path, 32)) return 0;
+            } else {            /* cloned vanilla file (cross-body slot swap): hashes computed via CRC32 shift */
+                u8 e_path[32];
+                wr64(e_path, (A->path_h40 & LOW40) | (u64)ii << 40);
+                wr64(e_path + 8, (A->ext_h40 & LOW40) | 0xFFFFFFull << 40);
+                wr64(e_path + 16, A->parent_h40 & LOW40);
+                wr64(e_path + 24, A->file_h40 & LOW40);
+                pi = T->paths.count + B->nnew_paths;
+                if (!push(&B->new_paths, &B->nnew_paths, e_path, 32)) return 0;
             }
-            wr32(e_info, pi), wr32(e_info + 4, ii), wr32(e_info + 8, i2d), wr32(e_info + 12, new_file_flags(B, d, F->dest));
+            u32 iflags = F ? new_file_flags(B, d, F->dest) : A->flags;
+            wr32(e_info, pi), wr32(e_info + 4, ii), wr32(e_info + 8, i2d), wr32(e_info + 12, iflags);
             if (!push(&B->new_ii, &B->nnew_ii, e_ii, 8) || !push(&B->new_i2d, &B->nnew_i2d, e_i2d, 12) ||
                 !push(&B->add_infos, &B->nadd_infos, e_info, 16))
                 return 0;
-            if (!job_put_at(B, folder, A->data, SEG_MOD, (u64)A->f, file_frame_size(fsize(B->A, A->f)), fsize(B->A, A->f), 3, 1, after)) return 0;
+            if (F) {
+                if (!job_put_at(B, folder, A->data, SEG_MOD, (u64)A->f, file_frame_size(fsize(B->A, A->f)), fsize(B->A, A->f), 3, 1, after)) return 0;
+            } else {
+                if (!job_put_at(B, folder, A->data, SEG_ARC, A->w.off, A->w.stored, A->w.size, A->w.flags & 3, 1, after)) return 0;
+            }
             r.added++;
         }
         B->nmoved += count + r.added;
         if (moved) wr32(fo + 20, fcount + r.added);   /* (the moved folder: its new ones too) */
         if (!push(&B->relocs, &B->nrelocs, &r, sizeof r)) return 0;
-        fprintf(stderr, "[mods] %s: %u new files in %s (%u children before; folder %u, %u FileData at %u%s)\n", files[B->adds[a0].f].mod, r.added,
-                files[B->adds[a0].f].dir, count, folder, fcount, fstart, moved ? ", moved with them" : ": NOT moved - the new FileData are outside its range");
+        const ModArcFile *F0 = NULL;
+        for (u32 x = a0; x < a1 && !F0; x++) if (B->adds[x].f >= 0) F0 = &files[B->adds[x].f];
+        fprintf(stderr, "[mods] %s: %u new files in %s (%u children before; folder %u, %u FileData at %u%s)\n",
+                F0 ? F0->mod : "body-clone", r.added, F0 && F0->dir ? F0->dir : F0 ? "(auto)" : "(cloned slot)", count, folder, fcount, fstart,
+                moved ? ", moved with them" : ": NOT moved - the new FileData are outside its range");
     }
     return 1;
 }
@@ -749,6 +1205,798 @@ static void relocate(Build *B) {
                 break;
             }
     }
+}
+
+/* ---- cross-body slot cloning (e.g. Inkling girl c00/2/4/6 <-> boy c01/3/5/7) ---------------- */
+typedef struct {
+    u32 dst_pi;         /* existing target path index in T, or ~0u to add as a new file in dst_dir */
+    u32 dst_dir;        /* destination directory index (for new files) */
+    u64 path_h40, ext_h40, parent_h40, file_h40;
+    u32 flags;
+    Where w;
+} CloneOp;
+
+static int info_where(const Table *T, u64 file_section, u32 info, Where *w) {
+    u32 i2d = rd32(E(T, infos, info) + 8);
+    if (!data_where(T, file_section, i2d, w)) return 0;
+    if (!w->stored && !w->size && (rd32(E(T, infos, info) + 12) & 0x8000)) {
+        u32 fl = rd32(E(T, i2d, i2d) + 8);
+        u32 sii = (fl >> 24 == 0) ? (fl & 0xFFFFFFu) : rd32(E(T, infos, info) + 4);
+        u32 base_info = (sii < T->info_indices.count) ? rd32(E(T, info_indices, sii) + 4) : info;
+        u32 bi2d = base_info < T->infos.count ? rd32(E(T, infos, base_info) + 8) : i2d;
+        for (u32 r = 1; r < T->regions && (u64)bi2d + r < T->i2d.count; r++) {
+            Where rw;
+            if (data_where(T, file_section, bi2d + r, &rw) && (rw.stored || rw.size)) { *w = rw; return 1; }
+        }
+        return 0;
+    }
+    return 1;
+}
+
+static int parse_fighter_color(const char *dest, char *fighter, size_t fn, int *color) {
+    if (strncmp(dest, "fighter/", 8)) return 0;
+    const char *name = dest + 8, *slash = strchr(name, '/');
+    if (!slash || slash == name || (size_t)(slash - name) >= fn) return 0;
+    for (const char *c = slash; (c = strstr(c, "/c")) != NULL; c++) {
+        if (c[2] >= '0' && c[2] <= '9' && c[3] >= '0' && c[3] <= '9' && c[4] == '/') {
+            int col = (c[2] - '0') * 10 + (c[3] - '0');
+            if (col >= 0 && col < 8) {
+                memcpy(fighter, name, (size_t)(slash - name));
+                fighter[slash - name] = 0;
+                *color = col;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int push_clone(CloneOp **ops, u32 *nops, u32 *cap, const CloneOp *op) {
+    if (*nops == *cap) {
+        u32 nc = *cap ? *cap * 2 : 512;
+        CloneOp *q = realloc(*ops, sizeof *q * nc);
+        if (!q) return 0;
+        *ops = q, *cap = nc;
+    }
+    (*ops)[(*nops)++] = *op;
+    return 1;
+}
+
+static int clone_has_path(const CloneOp *ops, u32 nops, u64 h) {
+    for (u32 i = 0; i < nops; i++)
+        if (ops[i].dst_pi == ~0u && (ops[i].path_h40 & LOW40) == (h & LOW40)) return 1;
+    return 0;
+}
+
+static int mod_adds_hash(const Build *B, u64 h) {
+    for (u32 i = 0; i < B->nadds; i++)
+        if (B->adds[i].f >= 0 && hash40(B->files[B->adds[i].f].dest) == (h & LOW40)) return 1;
+    return 0;
+}
+
+static int snapshot_subdir(const Build *B, const u32 *pstart, const u32 *pinfo, const u8 *mod_pi,
+                           const char *sdir_name, const char *ddir_name, const char *spar, const char *dpar,
+                           int add_missing, CloneOp **ops, u32 *nops, u32 *cap, u32 *nrep, u32 *nadd) {
+    const Table *T = &B->T;
+    long long sd = dir_index(T, sdir_name), dd = dir_index(T, ddir_name);
+    if (sd < 0 || dd < 0) return 1;
+    u32 ss = rd32(E(T, dirs, (u32)sd) + 0x20), sn = rd32(E(T, dirs, (u32)sd) + 0x24);
+    u32 ds = rd32(E(T, dirs, (u32)dd) + 0x20), dn = rd32(E(T, dirs, (u32)dd) + 0x24);
+    u64 sh_par = hash40(spar), dh_par = hash40(dpar);
+
+    for (u32 k = 0; k < sn; k++) {
+        u32 sinfo = ss + k;
+        if (sinfo >= T->infos.count) continue;
+        u32 spi = rd32(E(T, infos, sinfo));
+        if (spi >= T->paths.count) continue;
+        const u8 *sp = E(T, paths, spi);
+        if ((rd64(sp + 16) & LOW40) != sh_par) continue;
+        u64 fn_h40 = rd64(sp + 24) & LOW40;
+        Where sw;
+        if (!info_where(T, B->file_section, sinfo, &sw)) continue;
+
+        /* Find matching filename in destination directory under dpar */
+        u32 match_pi = ~0u, match_info = ~0u;
+        for (u32 j = 0; j < dn; j++) {
+            u32 dinfo = ds + j;
+            if (dinfo >= T->infos.count) continue;
+            u32 dpi = rd32(E(T, infos, dinfo));
+            if (dpi >= T->paths.count) continue;
+            const u8 *dp = E(T, paths, dpi);
+            if ((rd64(dp + 16) & LOW40) == dh_par && (rd64(dp + 24) & LOW40) == fn_h40) {
+                match_pi = dpi, match_info = dinfo;
+                break;
+            }
+        }
+        if (match_pi != ~0u) {
+            if (mod_pi[match_pi]) continue;
+            Where dw;
+            if (info_where(T, B->file_section, match_info, &dw) &&
+                dw.off == sw.off && dw.stored == sw.stored && dw.size == sw.size) continue;
+            CloneOp op = {match_pi, (u32)dd, 0, 0, 0, 0, 0, sw};
+            if (!push_clone(ops, nops, cap, &op)) return 0;
+            (*nrep)++;
+        } else if (add_missing && B->new_on && strlen(spar) == strlen(dpar)) {
+            u64 spath_h40 = rd64(sp) & LOW40;
+            u64 dpath_h40 = hash40_remap_prefix(spath_h40, spar, dpar, (u32)(fn_h40 >> 32));
+            if (mod_adds_hash(B, dpath_h40) || clone_has_path(*ops, *nops, dpath_h40)) continue;
+            long long epi = path_index_hash(T, dpath_h40);
+            if (epi >= 0 && (u32)epi < T->paths.count && pstart[epi + 1] > pstart[epi]) {
+                if (mod_pi[epi]) continue;
+                Where dw;
+                if (info_where(T, B->file_section, pinfo[pstart[epi]], &dw) &&
+                    dw.off == sw.off && dw.stored == sw.stored && dw.size == sw.size) continue;
+                CloneOp op = {(u32)epi, (u32)dd, 0, 0, 0, 0, 0, sw};
+                if (!push_clone(ops, nops, cap, &op)) return 0;
+                (*nrep)++;
+            } else {
+                u32 sflags = rd32(E(T, infos, sinfo) + 12) & ~0x308000u;
+                CloneOp op = {~0u, (u32)dd, dpath_h40, rd64(sp + 8) & LOW40, dh_par, fn_h40, sflags, sw};
+                if (!push_clone(ops, nops, cap, &op)) return 0;
+                (*nadd)++;
+            }
+        }
+    }
+    return 1;
+}
+
+static int snapshot_single(const Build *B, const u32 *pstart, const u32 *pinfo, const u8 *mod_pi,
+                           const char *spath, const char *dpath, CloneOp **ops, u32 *nops, u32 *cap, u32 *nrep) {
+    const Table *T = &B->T;
+    long long spi = path_index(T, spath), dpi = path_index(T, dpath);
+    if (spi < 0 || dpi < 0 || pstart[spi + 1] == pstart[spi] || pstart[dpi + 1] == pstart[dpi]) return 1;
+    if (mod_pi[dpi]) return 1;
+    Where sw, dw;
+    if (!info_where(T, B->file_section, pinfo[pstart[spi]], &sw)) return 1;
+    if (info_where(T, B->file_section, pinfo[pstart[dpi]], &dw) &&
+        dw.off == sw.off && dw.stored == sw.stored && dw.size == sw.size) return 1;
+    CloneOp op = {(u32)dpi, 0, 0, 0, 0, 0, 0, sw};
+    if (!push_clone(ops, nops, cap, &op)) return 0;
+    (*nrep)++;
+    return 1;
+}
+
+static int collect_body_clones(const Build *B, int nfiles, const long long *pidx, const char *same, const char *added,
+                               const u32 *pstart, const u32 *pinfo, CloneOp **out_ops, u32 *out_n) {
+    *out_ops = NULL, *out_n = 0;
+    const Table *T = &B->T;
+    typedef struct { char fighter[32]; int from, to; } Swap;
+    Swap swaps[64];
+    int nswaps = 0;
+    for (int f = 0; f < nfiles; f++) {
+        if (!B->files[f].body_from || (pidx[f] < 0 && !same[f] && !added[f])) continue;
+        char fighter[32];
+        int to = -1, from = B->files[f].body_from - 1;
+        if (!parse_fighter_color(B->files[f].dest, fighter, sizeof fighter, &to) || to == from) continue;
+        int dup = 0;
+        for (int i = 0; i < nswaps && !dup; i++) dup = swaps[i].to == to && !strcmp(swaps[i].fighter, fighter);
+        if (!dup && nswaps < 64) {
+            snprintf(swaps[nswaps].fighter, sizeof swaps[nswaps].fighter, "%s", fighter);
+            swaps[nswaps].from = from, swaps[nswaps].to = to;
+            nswaps++;
+        }
+    }
+    if (!nswaps) return 1;
+
+    u8 *mod_pi = calloc((u64)T->paths.count + 1, 1);
+    if (!mod_pi) return 0;
+    for (int f = 0; f < nfiles; f++) {
+        long long pi = pidx[f] >= 0 ? pidx[f] : (same[f] ? path_index(T, B->files[f].dest) : -1);
+        if (pi >= 0 && (u32)pi < T->paths.count) mod_pi[pi] = 1;
+    }
+
+    CloneOp *ops = NULL;
+    u32 nops = 0, cap = 0;
+    for (int s = 0; s < nswaps; s++) {
+        const char *f = swaps[s].fighter;
+        int from = swaps[s].from, to = swaps[s].to;
+        u32 nrep = 0, nadd = 0;
+        char sdir[128], ddir[128], spar[160], dpar[160];
+        snprintf(sdir, sizeof sdir, "fighter/%s/c%02d", f, from);
+        snprintf(ddir, sizeof ddir, "fighter/%s/c%02d", f, to);
+        snprintf(spar, sizeof spar, "fighter/%s/model/body/c%02d/", f, from);
+        snprintf(dpar, sizeof dpar, "fighter/%s/model/body/c%02d/", f, to);
+        /* Only clone extra vanilla body textures when the mod does not bring its own model.numatb
+         * (moved_textures() already copies every vanilla texture a mod's material references). */
+        char dmat[192];
+        snprintf(dmat, sizeof dmat, "fighter/%s/model/body/c%02d/model.numatb", f, to);
+        long long dmat_pi = path_index(T, dmat);
+        int mod_has_matl = dmat_pi >= 0 && mod_pi[dmat_pi];
+        if (!snapshot_subdir(B, pstart, pinfo, mod_pi, sdir, ddir, spar, dpar, !mod_has_matl, &ops, &nops, &cap, &nrep, &nadd)) goto fail;
+        snprintf(spar, sizeof spar, "fighter/%s/motion/body/c%02d/", f, from);
+        snprintf(dpar, sizeof dpar, "fighter/%s/motion/body/c%02d/", f, to);
+        if (!snapshot_subdir(B, pstart, pinfo, mod_pi, sdir, ddir, spar, dpar, 1, &ops, &nops, &cap, &nrep, &nadd)) goto fail;
+        snprintf(sdir, sizeof sdir, "fighter/%s/camera/c%02d", f, from);
+        snprintf(ddir, sizeof ddir, "fighter/%s/camera/c%02d", f, to);
+        snprintf(spar, sizeof spar, "fighter/%s/camera/c%02d/", f, from);
+        snprintf(dpar, sizeof dpar, "fighter/%s/camera/c%02d/", f, to);
+        if (!snapshot_subdir(B, pstart, pinfo, mod_pi, sdir, ddir, spar, dpar, 0, &ops, &nops, &cap, &nrep, &nadd)) goto fail;
+        if (B->sounds_on) {
+            char sa[160], da[160], sb[160], db[160];
+            snprintf(sa, sizeof sa, "sound/bank/fighter_voice/vc_%s_c%02d.nus3audio", f, from);
+            snprintf(da, sizeof da, "sound/bank/fighter_voice/vc_%s_c%02d.nus3audio", f, to);
+            snprintf(sb, sizeof sb, "sound/bank/fighter_voice/vc_%s_c%02d.nus3bank", f, from);
+            snprintf(db, sizeof db, "sound/bank/fighter_voice/vc_%s_c%02d.nus3bank", f, to);
+            long long dpa = path_index(T, da), dpb = path_index(T, db);
+            int mod_voice = (dpa >= 0 && mod_pi[dpa]) || (dpb >= 0 && mod_pi[dpb]);
+            if (!mod_voice) {
+                if (!snapshot_single(B, pstart, pinfo, mod_pi, sa, da, &ops, &nops, &cap, &nrep) ||
+                    !snapshot_single(B, pstart, pinfo, mod_pi, sb, db, &ops, &nops, &cap, &nrep)) goto fail;
+            }
+        }
+        if (nrep || nadd)
+            fprintf(stderr, "[mods] %s: cross-body clone c%02d -> c%02d (%u replaced, %u added)\n", f, from, to, nrep, nadd);
+    }
+    free(mod_pi);
+    *out_ops = ops, *out_n = nops;
+    return 1;
+fail:
+    free(mod_pi);
+    free(ops);
+    return 0;
+}
+
+static int apply_body_clones(Build *B, const CloneOp *ops, u32 nops, const u32 *pstart, const u32 *pinfo) {
+    Table *T = &B->T;
+    for (u32 i = 0; i < nops; i++) {
+        const CloneOp *op = &ops[i];
+        if (op->dst_pi == ~0u) {
+            struct Add *q = realloc(B->adds, sizeof *q * (B->nadds + 1));
+            if (!q) return 0;
+            B->adds = q;
+            long long epi = path_index_hash(T, op->path_h40);
+            B->adds[B->nadds++] = (struct Add){.f = -1, .d = op->dst_dir, .data = 0, .pi = epi,
+                                               .path_h40 = op->path_h40, .ext_h40 = op->ext_h40,
+                                               .parent_h40 = op->parent_h40, .file_h40 = op->file_h40,
+                                               .flags = op->flags, .w = op->w};
+            continue;
+        }
+        u32 pi = op->dst_pi;
+        for (u32 x = pstart[pi]; x < pstart[pi + 1]; x++) {
+            u32 info = pinfo[x];
+            for (u32 c = B->cstart[info]; c < B->cstart[info + 1]; c++) {
+                u32 d = B->child[c].d, k = B->child[c].k, folder, own;
+                u8 *i2d;
+                if (!place(B, info, d, k, &folder, &own, &i2d)) continue;
+                u32 f2 = rd32(i2d), dd = rd32(i2d + 4), fl = rd32(i2d + 8);
+                if (fl >> 24 == 1 && f2 < T->folder_offsets.count && dd < T->datas.count) {
+                    folder = f2, own = dd;
+                    if (B->sounds_on) {
+                        u8 *ifl = E(T, infos, info) + 12;
+                        wr32(ifl, rd32(ifl) & ~0x8000u);
+                    }
+                }
+                if (f2 != folder || dd != own) {
+                    if (fl >> 24 != 0 && fl >> 24 != 3) continue;
+                    if (!take_slot(B, own)) {
+                        if (B->fresh_on) {
+                            u32 nd = fresh_data(B);
+                            if (nd == ~0u || !unshare_to(B, info, d, k, pi, nd)) return 0;
+                            if (!job_put_at(B, folder, nd, SEG_ARC, op->w.off, op->w.stored, op->w.size, op->w.flags & 3, 1, own)) return 0;
+                            continue;
+                        }
+                        continue;
+                    }
+                    if (!unshare(B, info, d, k, pi)) return 0;
+                }
+                if (!job_put(B, folder, own, SEG_ARC, op->w.off, op->w.stored, op->w.size, op->w.flags & 3, 1)) return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/* ---- automatic model repairs (mod-support) ---------------------------------------------------
+ * 1. Auto-add unlisted real .nutexb files referenced by a real SSBH model.numatb in the same folder.
+ * 2. Auto-hide 0-mesh empty model.numshb parts by keeping vanilla geometry and scaling bone 0.
+ * 3. Auto-generate / repair missing or mismatched model.numshexb from model.numshb.
+ * 4. Patch missing texture refs in model.numatb to built-in defaults and bad/empty material refs in
+ *    model.numdlb to a valid material of that directory's model.numatb. */
+typedef struct { u32 pi; u64 mem_off, stored, size; int f; const char *leaf; } SynthReplace;   /* (f, leaf: the mod's .numshb, the file made next to it) */
+
+static int eq_ci(const char *a, const char *b) {
+    for (; *a && *b; a++, b++) {
+        unsigned char x = (unsigned char)*a, y = (unsigned char)*b;
+        if (x >= 'A' && x <= 'Z') x = (unsigned char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (unsigned char)(y + 32);
+        if (x != y) return 0;
+    }
+    return *a == *b;
+}
+
+static int eq_ci_n(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char x = (unsigned char)a[i], y = (unsigned char)b[i];
+        if (!x || !y) return 0;
+        if (x >= 'A' && x <= 'Z') x = (unsigned char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (unsigned char)(y + 32);
+        if (x != y) return 0;
+    }
+    return a[n] == 0;
+}
+
+static int ends_ci(const char *s, const char *suf) {
+    size_t sl = strlen(s), fl = strlen(suf);
+    return sl >= fl && eq_ci(s + sl - fl, suf);
+}
+
+static const char *ssbh_cstr(const u8 *b, u64 n, u64 off) {
+    if (off >= n) return NULL;
+    return memchr(b + off, 0, (size_t)(n - off)) ? (const char *)(b + off) : NULL;
+}
+
+static u8 *read_mod_bytes(Build *B, ModArc *a, int f, u64 *out_n) {
+    *out_n = 0;
+    if (a->over && a->over[f]) {
+        u64 n = a->over_size[f];
+        u8 *b = malloc((size_t)(n ? n : 1));
+        if (!b) return NULL;
+        if (n) memcpy(b, a->over[f], (size_t)n);
+        *out_n = n;
+        return b;
+    }
+    u64 n = B->files[f].size;
+    if (!n || n > (64u << 20)) return NULL;
+    u8 *b = malloc((size_t)n);
+    if (!b) return NULL;
+    if (!B->io->mod(B->io->ctx, f, 0, b, n)) { free(b); return NULL; }
+    *out_n = n;
+    return b;
+}
+
+static u8 *read_pi_bytes(Build *B, u32 pi, u64 *out_n) {
+    *out_n = 0;
+    Table *T = &B->T;
+    if (pi >= T->paths.count) return NULL;
+    u32 ii = (u32)(rd64(E(T, paths, pi)) >> 40);
+    if (ii >= T->info_indices.count) return NULL;
+    u32 info = rd32(E(T, info_indices, ii) + 4);
+    if (info >= T->infos.count) return NULL;
+    u32 x = rd32(E(T, infos, info) + 8), nr = rd32(E(T, infos, info) + 12) & 0x8000 ? T->regions : 1;
+    Where w = {0};
+    int have = 0;
+    for (u32 r = 0; r < nr && !have; r++) have = data_where(T, B->file_section, x + r, &w) && (w.stored || nr == 1);
+    if (!have) return NULL;
+    u8 *b = read_original(B->io, &w);
+    if (b) *out_n = w.size;
+    return b;
+}
+
+static int mem_put_frame(Build *B, const u8 *data, u64 n, u64 *out_off, u64 *out_fs) {
+    u64 fs = file_frame_size(n);
+    u8 *q = realloc(B->mem, (size_t)(B->nmem + fs));
+    if (!q) return 0;
+    B->mem = q;
+    static const u8 head6[6] = {0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x58};
+    memcpy(B->mem + B->nmem, head6, 6);
+    put_blocks(B->mem + B->nmem + 6, data, n);
+    *out_off = B->nmem;
+    *out_fs = fs;
+    B->nmem += fs;
+    return 1;
+}
+
+static int is_ssbh_mesh(const u8 *b, u64 n) {
+    return b && n >= 0x98 && !memcmp(b, "HBSS", 4) && !memcmp(b + 0x10, "HSEM", 4);
+}
+
+static int numshb_is_empty(const u8 *b, u64 n) { return is_ssbh_mesh(b, n) && rd64(b + 0x90) == 0; }
+
+/* Why a model.numshexb does not fit its model.numshb (NX_OK: it fits, or the mesh is not one to check). */
+enum { NX_OK, NX_COUNT, NX_NAME, NX_OFFSETS };
+static const char *const NX_WHY[] = {"ok", "count", "name", "bad offsets"};
+
+/* Check MeshEx (ex) against SSBH MESH v1.10 (shb) on what ties them together: the mesh count, the
+ * offsets inside the file and, for each mesh, its group's full name equal to its MeshObject's name.
+ * The size at 0x00 (0 in files from some tools) and the AllData name offset at 0x50 are not looked
+ * at: real mods' files that differ there load fine. A mesh that is not SSBH MESH, or has 0 or more
+ * than 2048 meshes, leaves the MeshEx alone (NX_OK). *at gets the MeshEx's count for NX_COUNT and the
+ * mesh index for NX_NAME. */
+static int numshexb_check(const u8 *ex, u64 ex_n, const u8 *shb, u64 shb_n, u32 *at) {
+    *at = 0;
+    if (!is_ssbh_mesh(shb, shb_n)) return NX_OK;
+    u64 o_off = rd64(shb + 0x88), o_cnt = rd64(shb + 0x90);
+    if (!o_cnt || o_cnt > 2048 || o_off > shb_n || 0x88 + o_off + o_cnt * 0xd0 > shb_n) return NX_OK;
+    if (!ex || ex_n < 0x30) return NX_OFFSETS;
+    u32 ocnt = rd32(ex + 8), gcnt = rd32(ex + 12);
+    if (ocnt != o_cnt) { *at = ocnt; return NX_COUNT; }
+    u64 aoff = rd64(ex + 0x10), goff = rd64(ex + 0x18), eoff = rd64(ex + 0x20), foff = rd64(ex + 0x28);
+    if (!gcnt || gcnt > 2048 || aoff > ex_n || ex_n - aoff < 0x18) return NX_OFFSETS;
+    if (goff > ex_n || goff + (u64)gcnt * 32 > ex_n) return NX_OFFSETS;
+    if (eoff > ex_n || eoff + (u64)ocnt * 16 > ex_n) return NX_OFFSETS;
+    if (foff > ex_n || foff + (u64)ocnt * 2 > ex_n) return NX_OFFSETS;
+    for (u32 i = 0; i < ocnt; i++) {
+        u64 obj = 0x88 + o_off + (u64)i * 0xd0;
+        u64 noff = rd64(shb + obj);
+        const char *sn = noff <= shb_n - obj ? ssbh_cstr(shb, shb_n, obj + noff) : NULL;
+        u32 gi = rd32(ex + eoff + (u64)i * 16);
+        if (!sn || gi >= gcnt) return NX_OFFSETS;
+        const char *gn = ssbh_cstr(ex, ex_n, rd64(ex + goff + (u64)gi * 32 + 16));
+        if (!gn) return NX_OFFSETS;
+        if (strcmp(sn, gn)) { *at = i; return NX_NAME; }
+    }
+    return NX_OK;
+}
+
+/* A bounding sphere: center and radius (the 16 bytes of SSBH's BoundingSphere). */
+typedef struct { double c[3], r; } Sphere;
+
+static double sq_root(double x) {   /* (Newton from above: no libm, which the tests do not link) */
+    if (!(x > 0)) return 0;
+    double g = x > 1 ? x : 1;
+    for (int i = 0; i < 200; i++) {
+        double n = 0.5 * (g + x / g);
+        if (!(n < g)) break;
+        g = n;
+    }
+    return g;
+}
+
+static Sphere sphere_read(const u8 *p) {
+    float f[4];
+    memcpy(f, p, 16);
+    Sphere s = {{f[0], f[1], f[2]}, f[3] > 0 ? f[3] : 0};
+    return s;
+}
+
+static void sphere_write(u8 *p, Sphere s) {
+    float f[4] = {(float)s.c[0], (float)s.c[1], (float)s.c[2], (float)s.r};
+    memcpy(p, f, 16);
+}
+
+/* The sphere around two spheres: the bigger one if it holds the other, else the one touching both
+ * on the line through their centers - as the game's files have it (Mario's two eyes, radius 0.66 at
+ * z = +-0.775: one group sphere at z = 0, radius 1.435). */
+static Sphere sphere_merge(Sphere a, Sphere b) {
+    double v[3] = {b.c[0] - a.c[0], b.c[1] - a.c[1], b.c[2] - a.c[2]};
+    double d = sq_root(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (d + b.r <= a.r) return a;
+    if (d + a.r <= b.r) return b;
+    Sphere s;
+    s.r = (d + a.r + b.r) / 2;
+    double t = (s.r - a.r) / d;   /* (d > 0: else one would hold the other) */
+    for (int k = 0; k < 3; k++) s.c[k] = a.c[k] + v[k] * t;
+    return s;
+}
+
+/* A model.numshexb for an SSBH MESH: one group per distinct MeshObject name, in order of first use,
+ * each group's sphere around its meshes' (MeshObject +0x5c) and the AllData sphere around the groups'.
+ * With prev (the MeshEx it replaces, NULL if none), a group whose full name prev has keeps prev's
+ * sphere, and the k-th mesh of a name keeps the flag of prev's k-th mesh of that group (else 3). */
+static u8 *numshexb_build(const u8 *shb, u64 shb_n, const u8 *prev, u64 prev_n, u64 *out_n) {
+    *out_n = 0;
+    if (!is_ssbh_mesh(shb, shb_n)) return NULL;
+    u64 o_off = rd64(shb + 0x88), o_cnt = rd64(shb + 0x90);
+    if (!o_cnt || o_cnt > 2048 || o_off > shb_n || 0x88 + o_off + o_cnt * 0xd0 > shb_n) return NULL;
+    /* prev, if its tables are inside it */
+    u32 p_ocnt = 0, p_gcnt = 0;
+    u64 p_goff = 0, p_eoff = 0, p_foff = 0;
+    if (prev && prev_n >= 0x30) {
+        p_ocnt = rd32(prev + 8), p_gcnt = rd32(prev + 12);
+        p_goff = rd64(prev + 0x18), p_eoff = rd64(prev + 0x20), p_foff = rd64(prev + 0x28);
+        if (p_ocnt > 4096 || p_gcnt > 4096 || p_goff > prev_n || p_goff + (u64)p_gcnt * 32 > prev_n || p_eoff > prev_n ||
+            p_eoff + (u64)p_ocnt * 16 > prev_n || p_foff > prev_n || p_foff + (u64)p_ocnt * 2 > prev_n)
+            p_ocnt = p_gcnt = 0;
+    }
+    u32 ocnt = (u32)o_cnt;
+    const char **names = malloc(sizeof *names * ocnt);
+    Sphere *gs = malloc(sizeof *gs * ocnt);
+    u32 *gidx = malloc(sizeof *gidx * ocnt), *gsrc = malloc(sizeof *gsrc * ocnt);
+    u16 *flag = malloc(sizeof *flag * ocnt);
+    u8 *out = NULL;
+    u32 gcnt = 0;
+    if (!names || !gs || !gidx || !gsrc || !flag) goto done;
+    for (u32 i = 0; i < ocnt; i++) {
+        u64 obj = 0x88 + o_off + (u64)i * 0xd0;
+        u64 noff = rd64(shb + obj);
+        names[i] = noff <= shb_n - obj ? ssbh_cstr(shb, shb_n, obj + noff) : NULL;
+        if (!names[i]) goto done;
+        Sphere ms = sphere_read(shb + obj + 0x5c);
+        u32 found = gcnt;
+        for (u32 g = 0; g < gcnt; g++)
+            if (!strcmp(names[gsrc[g]], names[i])) { found = g; break; }
+        if (found == gcnt) gsrc[gcnt] = i, gs[gcnt] = ms, gcnt++;
+        else gs[found] = sphere_merge(gs[found], ms);
+        gidx[i] = found;
+        flag[i] = 3;
+    }
+    /* what prev has by name: a group's sphere, and the flag of its nth mesh for this one's nth */
+    for (u32 pg = 0; pg < p_gcnt; pg++) {
+        const char *pn = ssbh_cstr(prev, prev_n, rd64(prev + p_goff + (u64)pg * 32 + 16));
+        u32 g = 0;
+        while (pn && g < gcnt && strcmp(names[gsrc[g]], pn)) g++;
+        if (!pn || g == gcnt) continue;
+        gs[g] = sphere_read(prev + p_goff + (u64)pg * 32);
+        for (u32 i = 0, nth = 0; i < ocnt; i++) {
+            if (gidx[i] != g) continue;
+            for (u32 pm = 0, k = 0; pm < p_ocnt; pm++)
+                if (rd32(prev + p_eoff + (u64)pm * 16) == pg && k++ == nth) { flag[i] = rd16(prev + p_foff + (u64)pm * 2); break; }
+            nth++;
+        }
+    }
+    Sphere all = gs[0];
+    for (u32 g = 1; g < gcnt; g++) all = sphere_merge(all, gs[g]);
+
+    static const char *const TOKS[] = {"_VIS_O_OBJ", "_VIS_O_", "Shape"};
+    u64 str_start = 0x70 + (u64)gcnt * 32, str_len = 0;
+    for (u32 g = 0; g < gcnt; g++) {
+        const char *fn = names[gsrc[g]];
+        size_t fl = strlen(fn), sl = fl;
+        for (int t = 0; t < 3; t++) {
+            const char *p = strstr(fn, TOKS[t]);
+            if (p && p > fn) { sl = (size_t)(p - fn); break; }
+        }
+        str_len += align(fl + 1, 4) + align(sl + 1, 4);
+    }
+    u64 eoff = align(str_start + str_len, 16);
+    u64 foff = eoff + (u64)ocnt * 16;
+    u64 total = foff + align((u64)ocnt * 2, 16);
+    out = calloc(1, (size_t)total);
+    if (!out) goto done;
+    wr64(out, total);
+    wr32(out + 8, ocnt);
+    wr32(out + 12, gcnt);
+    wr64(out + 0x10, 0x40);
+    wr64(out + 0x18, 0x70);
+    wr64(out + 0x20, eoff);
+    wr64(out + 0x28, foff);
+    sphere_write(out + 0x40, all);
+    wr64(out + 0x50, 0x60);
+    memcpy(out + 0x60, "All", 4);
+    u64 sp = str_start;
+    for (u32 g = 0; g < gcnt; g++) {
+        const char *fn = names[gsrc[g]];
+        size_t fl = strlen(fn), sl = fl;
+        for (int t = 0; t < 3; t++) {
+            const char *p = strstr(fn, TOKS[t]);
+            if (p && p > fn) { sl = (size_t)(p - fn); break; }
+        }
+        u64 fo = sp;
+        memcpy(out + fo, fn, fl + 1);
+        sp += align(fl + 1, 4);
+        u64 so = sp;
+        memcpy(out + so, fn, sl);
+        out[so + sl] = 0;
+        sp += align(sl + 1, 4);
+        u64 go = 0x70 + (u64)g * 32;
+        sphere_write(out + go, gs[g]);
+        wr64(out + go + 16, fo);
+        wr64(out + go + 24, so);
+    }
+    const u32 one_f = 0x3F800000u;   /* 1.0f */
+    for (u32 i = 0; i < ocnt; i++) {
+        u64 eo = eoff + (u64)i * 16;
+        wr32(out + eo, gidx[i]);
+        wr32(out + eo + 8, one_f);
+        wr16(out + foff + (u64)i * 2, flag[i]);
+    }
+    *out_n = total;
+done:
+    free(names); free(gs); free(gidx); free(gsrc); free(flag);
+    return out;
+}
+
+/* Scale bone 0's local 3x3 linear matrix by 0.0001f in an SSBH SKEL v1.0 file to hide a part cleanly. */
+static u8 *nusktb_hide_root(const u8 *skt, u64 skt_n) {
+    if (!skt || skt_n < 0x58 || memcmp(skt, "HBSS", 4) || memcmp(skt + 0x10, "LEKS", 4)) return NULL;
+    u64 lo = rd64(skt + 0x48), lc = rd64(skt + 0x50);
+    if (!lc || lo > skt_n || 0x48 + lo + 64 > skt_n) return NULL;
+    u8 *out = malloc((size_t)skt_n);
+    if (!out) return NULL;
+    memcpy(out, skt, (size_t)skt_n);
+    u64 base = 0x48 + lo;
+    static const int IDX[9] = {0, 1, 2, 4, 5, 6, 8, 9, 10};
+    for (int i = 0; i < 9; i++) {
+        float v;
+        memcpy(&v, out + base + (u64)IDX[i] * 4, 4);
+        v *= 0.0001f;
+        memcpy(out + base + (u64)IDX[i] * 4, &v, 4);
+    }
+    return out;
+}
+
+/* Whether a real SSBH MATL v1.6 buffer references texture `tex` (length tl) in any String attribute. */
+static int matl_names_tex(const u8 *mat, u64 n, const char *tex, size_t tl) {
+    if (!mat || n < 0x28 || memcmp(mat, "HBSS", 4) || memcmp(mat + 0x10, "LTAM", 4)) return 0;
+    u64 eoff = rd64(mat + 0x18), ecnt = rd64(mat + 0x20);
+    if (!ecnt || ecnt > 1024 || eoff > n || 0x18 + eoff + ecnt * 32 > n) return 0;
+    u64 ebase = 0x18 + eoff;
+    for (u64 i = 0; i < ecnt; i++) {
+        u64 eo = ebase + i * 32;
+        u64 aoff = rd64(mat + eo + 8), acnt = rd64(mat + eo + 16);
+        if (acnt > 256 || aoff > n - (eo + 8) || eo + 8 + aoff + acnt * 24 > n) continue;
+        u64 abase = eo + 8 + aoff;
+        for (u64 j = 0; j < acnt; j++) {
+            u64 ao = abase + j * 24;
+            if (rd64(mat + ao + 16) != 11) continue;
+            u64 doff = rd64(mat + ao + 8);
+            if (doff > n - (ao + 8) || ao + 8 + doff + 8 > n) continue;
+            u64 so = ao + 8 + doff;
+            u64 soff = rd64(mat + so);
+            const char *s = soff <= n - so ? ssbh_cstr(mat, n, so + soff) : NULL;
+            if (s && eq_ci_n(s, tex, tl)) return 1;
+        }
+    }
+    return 0;
+}
+
+static int tex_present(Build *B, const ModArcFile *files, int nfiles, const long long *pidx, const char *same, const char *added,
+                       const CloneOp *clones, u32 nclones, const char *dir, size_t dl, const char *tex) {
+    char full[2048];
+    if (dl + strlen(tex) + 8 >= sizeof full) return 1;
+    snprintf(full, sizeof full, "%.*s%s.nutexb", (int)dl, dir, tex);
+    if (path_index(&B->T, full) >= 0) return 1;
+    for (int k = 0; k < nfiles; k++)
+        if ((pidx[k] >= 0 || same[k] || added[k]) && eq_ci(files[k].dest, full)) return 1;
+    if (nclones) {
+        u64 h = hash40(full);
+        for (u32 c = 0; c < nclones; c++)
+            if (clones[c].dst_pi == ~0u && clones[c].path_h40 == h) return 1;
+    }
+    return 0;
+}
+
+static int matl_fb_kind(u64 pid, const char *s) {
+    if (pid == 0x60 || ends_ci(s, "_nor")) return 1;
+    if (pid == 0x62 || ends_ci(s, "_prm")) return 2;
+    if (pid == 0x5e || pid == 0x63 || pid == 0x64 || pid == 0x67 || pid == 0x68) return 3;
+    if (ends_ci(s, "_emi") || (pid == 0x61 && !ends_ci(s, "_col"))) return 4;
+    return 0;
+}
+
+/* Replace missing texture references in a real SSBH MATL v1.6 with built-in SSBU default textures,
+ * appending fallback strings at the end so all existing relative offsets remain untouched. */
+static u8 *matl_patch_missing_tex(Build *B, const ModArcFile *files, int nfiles, const long long *pidx, const char *same, const char *added,
+                                  const CloneOp *clones, u32 nclones, const char *dir, size_t dl, const u8 *mat, u64 n, u64 *out_n, int *nfixed) {
+    *out_n = 0, *nfixed = 0;
+    if (!mat || n < 0x28 || memcmp(mat, "HBSS", 4) || memcmp(mat + 0x10, "LTAM", 4)) return NULL;
+    u64 eoff = rd64(mat + 0x18), ecnt = rd64(mat + 0x20);
+    if (!ecnt || ecnt > 1024 || eoff > n || 0x18 + eoff + ecnt * 32 > n) return NULL;
+    static const char *const FB[5] = {
+        "/common/shader/sfxpbs/default_gray",
+        "/common/shader/sfxpbs/default_normal",
+        "/common/shader/sfxpbs/default_params",
+        "#replace_cubemap",
+        "/common/shader/sfxpbs/default_black",
+    };
+    u64 ebase = 0x18 + eoff;
+    int need_fb[5] = {0}, hits = 0;
+    for (u64 i = 0; i < ecnt; i++) {
+        u64 eo = ebase + i * 32;
+        u64 aoff = rd64(mat + eo + 8), acnt = rd64(mat + eo + 16);
+        if (acnt > 256 || aoff > n - (eo + 8) || eo + 8 + aoff + acnt * 24 > n) continue;
+        u64 abase = eo + 8 + aoff;
+        for (u64 j = 0; j < acnt; j++) {
+            u64 ao = abase + j * 24;
+            if (rd64(mat + ao + 16) != 11) continue;
+            u64 pid = rd64(mat + ao), doff = rd64(mat + ao + 8);
+            if (doff > n - (ao + 8) || ao + 8 + doff + 8 > n) continue;
+            u64 so = ao + 8 + doff;
+            u64 soff = rd64(mat + so);
+            const char *s = soff <= n - so ? ssbh_cstr(mat, n, so + soff) : NULL;
+            if (!s || !s[0] || s[0] == '#' || s[0] == '/') continue;
+            if (tex_present(B, files, nfiles, pidx, same, added, clones, nclones, dir, dl, s)) continue;
+            need_fb[matl_fb_kind(pid, s)] = 1, hits++;
+        }
+    }
+    if (!hits) return NULL;
+    u64 base_tail = align(n, 4), fb_off[5] = {0}, total = base_tail;
+    for (int k = 0; k < 5; k++) if (need_fb[k]) { fb_off[k] = total; total += align(strlen(FB[k]) + 1, 4); }
+    u8 *out = calloc(1, (size_t)total);
+    if (!out) return NULL;
+    memcpy(out, mat, (size_t)n);
+    for (int k = 0; k < 5; k++) if (need_fb[k]) memcpy(out + fb_off[k], FB[k], strlen(FB[k]) + 1);
+    for (u64 i = 0; i < ecnt; i++) {
+        u64 eo = ebase + i * 32;
+        u64 aoff = rd64(out + eo + 8), acnt = rd64(out + eo + 16);
+        if (acnt > 256 || aoff > n - (eo + 8) || eo + 8 + aoff + acnt * 24 > n) continue;
+        u64 abase = eo + 8 + aoff;
+        for (u64 j = 0; j < acnt; j++) {
+            u64 ao = abase + j * 24;
+            if (rd64(out + ao + 16) != 11) continue;
+            u64 pid = rd64(out + ao), doff = rd64(out + ao + 8);
+            if (doff > n - (ao + 8) || ao + 8 + doff + 8 > n) continue;
+            u64 so = ao + 8 + doff;
+            u64 soff = rd64(out + so);
+            const char *s = soff <= n - so ? ssbh_cstr(out, n, so + soff) : NULL;
+            if (!s || !s[0] || s[0] == '#' || s[0] == '/') continue;
+            if (tex_present(B, files, nfiles, pidx, same, added, clones, nclones, dir, dl, s)) continue;
+            wr64(out + so, fb_off[matl_fb_kind(pid, s)] - so);
+        }
+    }
+    *out_n = total, *nfixed = hits;
+    return out;
+}
+
+/* Fix empty or unknown material names in SSBH MODL v1.7 (.numdlb) by redirecting them to the
+ * first valid material label from the directory's model.numatb. */
+static u8 *numdlb_patch_bad_mats(const u8 *dlb, u64 dn, const u8 *mat, u64 mn, u64 *out_n, int *nfixed) {
+    *out_n = 0, *nfixed = 0;
+    if (!dlb || dn < 0x58 || memcmp(dlb, "HBSS", 4) || memcmp(dlb + 0x10, "LDOM", 4)) return NULL;
+    if (!mat || mn < 0x28 || memcmp(mat, "HBSS", 4) || memcmp(mat + 0x10, "LTAM", 4)) return NULL;
+    u64 moff = rd64(mat + 0x18), mcnt = rd64(mat + 0x20);
+    if (!mcnt || mcnt > 1024 || moff > mn || 0x18 + moff + mcnt * 32 > mn) return NULL;
+    const char **mlabs = malloc(sizeof *mlabs * (size_t)mcnt);
+    u64 nmlabs = 0;
+    if (!mlabs) return NULL;
+    for (u64 i = 0; i < mcnt; i++) {
+        u64 eo = 0x18 + moff + i * 32;
+        u64 lo = rd64(mat + eo);
+        const char *s = lo <= mn - eo ? ssbh_cstr(mat, mn, eo + lo) : NULL;
+        if (s && s[0]) mlabs[nmlabs++] = s;
+    }
+    if (!nmlabs) { free(mlabs); return NULL; }
+    u64 eoff = rd64(dlb + 0x48), ecnt = rd64(dlb + 0x50);
+    if (!ecnt || ecnt > 2048 || eoff > dn || 0x48 + eoff + ecnt * 24 > dn) { free(mlabs); return NULL; }
+    u64 ebase = 0x48 + eoff;
+    int bad = 0;
+    for (u64 i = 0; i < ecnt; i++) {
+        u64 o = ebase + i * 24;
+        u64 mato = rd64(dlb + o + 16);
+        const char *s = mato <= dn - (o + 16) ? ssbh_cstr(dlb, dn, o + 16 + mato) : NULL;
+        int ok = 0;
+        for (u64 j = 0; s && s[0] && j < nmlabs && !ok; j++) ok = !strcmp(s, mlabs[j]);
+        if (!ok) bad++;
+    }
+    if (!bad) { free(mlabs); return NULL; }
+    const char *fb = mlabs[0];
+    u64 fb_off = align(dn, 4), total = fb_off + align(strlen(fb) + 1, 4);
+    u8 *out = calloc(1, (size_t)total);
+    if (!out) { free(mlabs); return NULL; }
+    memcpy(out, dlb, (size_t)dn);
+    memcpy(out + fb_off, fb, strlen(fb) + 1);
+    for (u64 i = 0; i < ecnt; i++) {
+        u64 o = ebase + i * 24;
+        u64 mato = rd64(out + o + 16);
+        const char *s = mato <= dn - (o + 16) ? ssbh_cstr(out, dn, o + 16 + mato) : NULL;
+        int ok = 0;
+        for (u64 j = 0; s && s[0] && j < nmlabs && !ok; j++) ok = !strcmp(s, mlabs[j]);
+        if (!ok) wr64(out + o + 16, fb_off - (o + 16));
+    }
+    free(mlabs);
+    *out_n = total, *nfixed = bad;
+    return out;
+}
+
+static int apply_synth_replaces(Build *B, const SynthReplace *ops, u32 nops, const u32 *pstart, const u32 *pinfo) {
+    Table *T = &B->T;
+    for (u32 i = 0; i < nops; i++) {
+        const SynthReplace *op = &ops[i];
+        u32 pi = op->pi;
+        for (u32 x = pstart[pi]; x < pstart[pi + 1]; x++) {
+            u32 info = pinfo[x];
+            for (u32 c = B->cstart[info]; c < B->cstart[info + 1]; c++) {
+                u32 d = B->child[c].d, k = B->child[c].k, folder, own;
+                u8 *i2d;
+                if (!place(B, info, d, k, &folder, &own, &i2d)) continue;
+                u32 f2 = rd32(i2d), dd = rd32(i2d + 4), fl = rd32(i2d + 8), slot = own;
+                if (fl >> 24 == 1 && f2 < T->folder_offsets.count && dd < T->datas.count + B->nfresh) folder = f2, own = dd;
+                if (f2 != folder || dd != own) {
+                    const char *mod = B->files[op->f].mod, *dest = B->files[op->f].dest, *sl = strrchr(dest, '/');
+                    int dl = sl ? (int)(sl - dest) + 1 : 0;
+                    if (fl >> 24 != 0 && fl >> 24 != 3) {
+                        fprintf(stderr, "[mods] %s: %.*s%s: child %u of directory %u loads (%u, %u) with load type %u; skipped\n", mod, dl,
+                                dest, op->leaf, k, d, f2, dd, fl >> 24);
+                        continue;
+                    }
+                    if (!take_slot(B, own)) {
+                        if (B->fresh_on) {
+                            u32 nd = fresh_data(B);
+                            if (nd == ~0u || !unshare_to(B, info, d, k, pi, nd)) return 0;
+                            if (!job_put_at(B, folder, nd, SEG_MEM, op->mem_off, op->stored, op->size, 3, 1, slot)) return 0;
+                            continue;
+                        }
+                        fprintf(stderr, "[mods] %s: %.*s%s: child %u of directory %u has no free FileData to take; skipped\n", mod, dl, dest,
+                                op->leaf, k, d);
+                        continue;
+                    }
+                    if (!unshare(B, info, d, k, pi)) return 0;
+                }
+                if (!job_put_at(B, folder, own, SEG_MEM, op->mem_off, op->stored, op->size, 3, 1, own >= T->datas.count ? slot : own)) return 0;
+            }
+        }
+    }
+    return 1;
 }
 
 static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
@@ -839,10 +2087,16 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
                     continue;
                 }
             }
+            {
+                char ose_f[64];
+                int ose_c = -1, ose_k = parse_ose_path(files[f].dest, ose_f, sizeof ose_f, &ose_c);
+                if (ose_k == 1) eff_patch(a, B, f, ose_c);
+                else if (ose_k == 2) trail_patch(a, B, f, ose_c);
+            }
             struct Add *q = realloc(B->adds, sizeof *q * (B->nadds + 1));
             if (!q) { free(order); free(pidx); free(same); free(added); free(pstart); free(pinfo); return 0; }
             B->adds = q;
-            B->adds[B->nadds++] = (struct Add){f, (u32)d, 0, pidx[f]};
+            B->adds[B->nadds++] = (struct Add){.f = f, .d = (u32)d, .data = 0, .pi = pidx[f]};
             pidx[f] = -1, added[f] = 1;
             continue;
         }
@@ -890,6 +2144,46 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
         if (pidx[f] >= 0) pidx[f] = -1, B->skipped++;
         if (pidx[g] >= 0) pidx[g] = -1, B->skipped++;
     }
+    /* Auto-add real unlisted .nutexb files in fighter/<f>/model/<part>/cXX/ when a real SSBH
+     * model.numatb in the same directory references them (handles missing or typo'd config.json). */
+    if (B->new_on && B->repair_on) {
+        for (int f = 0; f < nfiles; f++) {
+            const char *d = files[f].dest, *slash = strrchr(d, '/');
+            size_t l = strlen(d);
+            if (pidx[f] >= 0 || same[f] || added[f] || !slash || l < 7 || strcmp(d + l - 7, ".nutexb")) continue;
+            if (strncmp(d, "fighter/", 8) || files[f].size < 0x70) continue;
+            const char *mpos = strstr(d + 8, "/model/");
+            if (!mpos || mpos == d + 8) continue;
+            const char *cpos = strstr(mpos + 7, "/c");
+            if (!cpos || cpos + 4 != slash || cpos[2] < '0' || cpos[2] > '9' || cpos[3] < '0' || cpos[3] > '9') continue;
+            u8 tail[8];
+            if (!B->io->mod(B->io->ctx, f, files[f].size - 8, tail, 8) || memcmp(tail, " XET", 4)) continue;
+            size_t dl = (size_t)(slash - d) + 1, nl = l - dl - 7;
+            int named = 0;
+            for (int k = 0; k < nfiles && !named; k++) {
+                const char *e = files[k].dest;
+                size_t el = strlen(e);
+                if (strncmp(e, d, dl) || strchr(e + dl, '/') || el < 7 || strcmp(e + el - 7, ".numatb") || strcmp(files[k].mod, files[f].mod))
+                    continue;
+                u64 mn = 0;
+                u8 *mat = read_mod_bytes(B, a, k, &mn);
+                if (mat) named = matl_names_tex(mat, mn, slash + 1, nl);
+                free(mat);
+            }
+            if (!named) continue;
+            char adir[128];
+            snprintf(adir, sizeof adir, "fighter/%.*s/c%c%c", (int)(mpos - (d + 8)), d + 8, cpos[2], cpos[3]);
+            long long di = dir_index(T, adir);
+            if (di < 0) continue;
+            struct Add *q = realloc(B->adds, sizeof *q * (B->nadds + 1));
+            if (!q) { free(order); free(pidx); free(same); free(added); free(pstart); free(pinfo); return 0; }
+            B->adds = q;
+            B->adds[B->nadds++] = (struct Add){.f = f, .d = (u32)di, .data = 0, .pi = path_index(T, d)};
+            added[f] = 1;
+            if (B->skipped) B->skipped--;
+            fprintf(stderr, "[mods] %s: %s: new texture referenced by material, auto-added to %s\n", files[f].mod, d, adir);
+        }
+    }
     /* A model folder whose material names a texture the mod brings as a new file (not in data.arc) that
      * config.json does not add (new-dir-files, mod-support 1.4c): the game waits for that texture
      * forever ("Splatsune Inku" Inkling c06 before 1.4c). That folder keeps the game's model; the rest
@@ -921,6 +2215,181 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
         if (dropped)
             fprintf(stderr, "[mods] %s: %.*s: its material needs %s, a new file config.json does not add; the game's model is kept "
                             "there (%d files not loaded)\n", files[f].mod, (int)(dl - 1), d, slash + 1, dropped);
+    }
+
+    CloneOp *clones = NULL;
+    u32 nclones = 0;
+    SynthReplace *synths = NULL;
+    u32 nsynths = 0;
+
+    /* Auto-hide 0-mesh empty model.numshb parts: drop the empty model files so vanilla geometry loads
+     * valid GPU buffers, and scale bone 0 of that part's model.nusktb to 0.0001 so it stays hidden. */
+    for (int f = 0; f < nfiles && B->hide_on; f++) {
+        const char *d = files[f].dest;
+        size_t l = strlen(d);
+        if ((pidx[f] < 0 && !added[f]) || l < 13 || strcmp(d + l - 13, "/model.numshb")) continue;
+        u64 sn = 0;
+        u8 *shb = read_mod_bytes(B, a, f, &sn);
+        int empty = shb && numshb_is_empty(shb, sn);
+        free(shb);
+        if (!empty) continue;
+        size_t dl = l - 12;   /* includes trailing '/' */
+        static const char *const DROP[5] = {"model.numshb", "model.numshexb", "model.numdlb", "model.numatb", "model.nuhlpb"};
+        for (int k = 0; k < nfiles; k++) {
+            const char *e = files[k].dest;
+            if (strncmp(e, d, dl) || strchr(e + dl, '/') || strcmp(files[k].mod, files[f].mod)) continue;
+            for (int r = 0; r < 5; r++)
+                if (!strcmp(e + dl, DROP[r]) && pidx[k] >= 0) pidx[k] = -1, B->skipped++;
+        }
+        char skt_path[2048];
+        snprintf(skt_path, sizeof skt_path, "%.*smodel.nusktb", (int)dl, d);
+        int sg = -1;
+        for (int k = 0; k < nfiles && sg < 0; k++)
+            if ((pidx[k] >= 0 || same[k] || added[k]) && !strcmp(files[k].dest, skt_path)) sg = k;
+        if (sg >= 0) {
+            u64 kn = 0;
+            u8 *skt = read_mod_bytes(B, a, sg, &kn);
+            u8 *patched = skt ? nusktb_hide_root(skt, kn) : NULL;
+            free(skt);
+            if (patched) {
+                free(a->over[sg]);
+                a->over[sg] = patched, a->over_size[sg] = kn;
+                if (same[sg]) { same[sg] = 0; pidx[sg] = path_index(T, skt_path); if (B->identical) B->identical--; }
+            }
+        } else {
+            long long spi = path_index(T, skt_path);
+            if (spi >= 0 && pstart[spi + 1] > pstart[spi]) {
+                u64 kn = 0;
+                u8 *skt = read_pi_bytes(B, (u32)spi, &kn);
+                u8 *patched = skt ? nusktb_hide_root(skt, kn) : NULL;
+                free(skt);
+                if (patched) {
+                    u64 mo = 0, fs = 0;
+                    if (!mem_put_frame(B, patched, kn, &mo, &fs)) { free(patched); goto fail; }
+                    SynthReplace sr = {(u32)spi, mo, fs, kn, f, "model.nusktb"};
+                    if (!push(&synths, &nsynths, &sr, sizeof sr)) { free(patched); goto fail; }
+                    free(patched);
+                }
+            }
+        }
+        fprintf(stderr, "[mods] %s: %.*s: 0-mesh model kept as game's geometry and hidden via skeleton root scale\n",
+                files[f].mod, (int)(dl - 1), d);
+    }
+
+    /* Auto-generate or repair missing / mismatched model.numshexb from each loaded model.numshb. */
+    for (int f = 0; f < nfiles && B->repair_on; f++) {
+        const char *d = files[f].dest;
+        size_t l = strlen(d);
+        if ((pidx[f] < 0 && !added[f]) || l < 13 || strcmp(d + l - 13, "/model.numshb")) continue;
+        u64 sn = 0;
+        u8 *shb = read_mod_bytes(B, a, f, &sn);
+        if (!shb || !is_ssbh_mesh(shb, sn)) { free(shb); continue; }
+        size_t dl = l - 12;
+        char hx_path[2048];
+        snprintf(hx_path, sizeof hx_path, "%.*smodel.numshexb", (int)dl, d);
+        int hg = -1;
+        for (int k = 0; k < nfiles && hg < 0; k++)
+            if ((pidx[k] >= 0 || same[k] || added[k]) && !strcmp(files[k].dest, hx_path)) hg = k;
+        if (hg >= 0) {
+            u64 en = 0;
+            u8 *ex = read_mod_bytes(B, a, hg, &en);
+            u32 at = 0;
+            int why = numshexb_check(ex, en, shb, sn, &at);
+            if (why != NX_OK) {
+                u64 gn = 0;
+                u8 *gen = numshexb_build(shb, sn, ex, en, &gn);
+                if (gen) {
+                    free(a->over[hg]);
+                    a->over[hg] = gen, a->over_size[hg] = gn;
+                    if (same[hg]) { same[hg] = 0; pidx[hg] = path_index(T, hx_path); if (B->identical) B->identical--; }
+                    unsigned long long nm = (unsigned long long)rd64(shb + 0x90);
+                    if (why == NX_COUNT)
+                        fprintf(stderr, "[mods] %s: %s: repaired .numshexb (%llu meshes; count %u vs %llu)\n", files[f].mod, hx_path, nm, at, nm);
+                    else if (why == NX_NAME)
+                        fprintf(stderr, "[mods] %s: %s: repaired .numshexb (%llu meshes; name at %u)\n", files[f].mod, hx_path, nm, at);
+                    else
+                        fprintf(stderr, "[mods] %s: %s: repaired .numshexb (%llu meshes; %s)\n", files[f].mod, hx_path, nm, NX_WHY[why]);
+                }
+            }
+            free(ex);
+        } else {
+            long long hpi = path_index(T, hx_path);
+            if (hpi >= 0 && pstart[hpi + 1] > pstart[hpi]) {
+                u64 en = 0;
+                u8 *vex = read_pi_bytes(B, (u32)hpi, &en);
+                u32 at = 0;
+                int why = numshexb_check(vex, en, shb, sn, &at);
+                if (why != NX_OK) {
+                    u64 gn = 0;
+                    u8 *gen = numshexb_build(shb, sn, vex, en, &gn);
+                    if (gen) {
+                        u64 mo = 0, fs = 0;
+                        if (!mem_put_frame(B, gen, gn, &mo, &fs)) { free(gen); free(vex); free(shb); goto fail; }
+                        SynthReplace sr = {(u32)hpi, mo, fs, gn, f, "model.numshexb"};
+                        if (!push(&synths, &nsynths, &sr, sizeof sr)) { free(gen); free(vex); free(shb); goto fail; }
+                        fprintf(stderr, "[mods] %s: %s: generated missing .numshexb (%llu meshes; missing, the game's: %s)\n",
+                                files[f].mod, hx_path, (unsigned long long)rd64(shb + 0x90), NX_WHY[why]);
+                        free(gen);
+                    }
+                }
+                free(vex);
+            }
+        }
+        free(shb);
+    }
+
+    if (!collect_body_clones(B, nfiles, pidx, same, added, pstart, pinfo, &clones, &nclones)) goto fail;
+
+    /* Missing-texture fallback in model.numatb & invalid/empty material fallback in model.numdlb. */
+    for (int f = 0; f < nfiles && B->repair_on; f++) {
+        const char *d = files[f].dest;
+        size_t l = strlen(d);
+        if ((pidx[f] < 0 && !added[f]) || l < 13 || strcmp(d + l - 13, "/model.numatb")) continue;
+        u64 mn = 0;
+        u8 *mat = read_mod_bytes(B, a, f, &mn);
+        if (!mat) continue;
+        u64 pn = 0;
+        int nf = 0;
+        u8 *patched = matl_patch_missing_tex(B, files, nfiles, pidx, same, added, clones, nclones, d, l - 12, mat, mn, &pn, &nf);
+        free(mat);
+        if (patched) {
+            free(a->over[f]);
+            a->over[f] = patched, a->over_size[f] = pn;
+            fprintf(stderr, "[mods] %s: %s: replaced %d missing texture reference(s) with game defaults\n", files[f].mod, d, nf);
+        }
+    }
+    for (int f = 0; f < nfiles && B->matfix_on; f++) {
+        const char *d = files[f].dest;
+        size_t l = strlen(d);
+        if ((pidx[f] < 0 && !added[f]) || l < 13 || strcmp(d + l - 13, "/model.numdlb")) continue;
+        u64 dn = 0;
+        u8 *dlb = read_mod_bytes(B, a, f, &dn);
+        if (!dlb) continue;
+        size_t dl = l - 12;
+        char mat_path[2048];
+        snprintf(mat_path, sizeof mat_path, "%.*smodel.numatb", (int)dl, d);
+        int mg = -1;
+        for (int k = 0; k < nfiles && mg < 0; k++)
+            if ((pidx[k] >= 0 || same[k] || added[k]) && !strcmp(files[k].dest, mat_path)) mg = k;
+        u64 mn = 0;
+        u8 *mat = NULL;
+        if (mg >= 0) mat = read_mod_bytes(B, a, mg, &mn);
+        else {
+            long long mpi = path_index(T, mat_path);
+            if (mpi >= 0) mat = read_pi_bytes(B, (u32)mpi, &mn);
+        }
+        if (mat) {
+            u64 pn = 0;
+            int nf = 0;
+            u8 *patched = numdlb_patch_bad_mats(dlb, dn, mat, mn, &pn, &nf);
+            if (patched) {
+                free(a->over[f]);
+                a->over[f] = patched, a->over_size[f] = pn;
+                fprintf(stderr, "[mods] %s: %s: fixed %d invalid material reference(s)\n", files[f].mod, d, nf);
+            }
+            free(mat);
+        }
+        free(dlb);
     }
 
     for (int n = 0; n < nfiles; n++) {
@@ -964,6 +2433,19 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
                 if (!job_put(B, folder, own, SEG_MOD, (u64)f, file_frame_size(fsize(a, f)), fsize(a, f), 3, 1)) goto fail;
             }
         }
+    }
+
+    if (nclones) {
+        int ok = apply_body_clones(B, clones, nclones, pstart, pinfo);
+        free(clones);
+        clones = NULL;
+        if (!ok) goto fail;
+    }
+    if (nsynths) {
+        int ok = apply_synth_replaces(B, synths, nsynths, pstart, pinfo);
+        free(synths);
+        synths = NULL;
+        if (!ok) goto fail;
     }
 
     /* the colors that read a replaced FileData directly (load type 0) keep the original */
@@ -1276,15 +2758,18 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
         }
     }
     wr32(T->t + T->bucket_table - 8, (u32)(h_n + B->nnew_paths));   /* the lookup's count */
+    u8 *sframe = NULL;
+    u64 slen = 0;
+    if (!patch_search_table(a, B, head, &sframe, &slen)) { free(lookup); free(seg); goto fail; }
     u64 h_o = T->hash_to_path.o, p_o = T->paths.o, p_end = p_o + 32ull * T->paths.count;
     u64 ii_end = T->info_indices.o + 8ull * T->info_indices.count;
     u64 tlen = 16 + table_frame_size(new_size);
-    u8 *blob = malloc(tlen + B->nmem), *nt = malloc(new_size);
+    u8 *blob = malloc(tlen + B->nmem + slen), *nt = malloc(new_size);
     u64 fo_end = T->folder_offsets.o + 28ull * T->folder_offsets.count, inf_end = T->infos.o + 16ull * T->infos.count;
     u64 x_end = T->i2d.o + 12ull * T->i2d.count, d_end = T->datas.o + 16ull * T->datas.count;
     if (!blob || !nt || h_o + 8 * h_n != p_o || p_end != T->info_indices.o || !(ii_end <= fo_end && fo_end <= inf_end && inf_end <= x_end &&
                                                                               x_end <= d_end && d_end <= T->len)) {
-        free(blob); free(nt); free(lookup); free(seg);
+        free(sframe); free(blob); free(nt); free(lookup); free(seg);
         if (blob && nt) fprintf(stderr, "[mods] data.arc's table is not laid out as expected\n");
         goto fail;
     }
@@ -1324,13 +2809,23 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
     if (B->nmem) memcpy(blob + tlen, B->mem, B->nmem);
     for (u64 i = 1; i < nseg; i++) if (seg[i].kind == SEG_MEM) seg[i].src += tlen;
     seg[0] = (ModArcSeg){base, tlen, 0, SEG_MEM, 0};
+    u64 search_at = 0;
+    if (sframe) {
+        if (!grow((void **)&seg, nseg + 1, &capseg, sizeof *seg)) { free(sframe); free(blob); free(seg); goto fail; }
+        memcpy(blob + tlen + B->nmem, sframe, slen);
+        free(sframe);
+        search_at = align(at, 0x1000);
+        seg[nseg++] = (ModArcSeg){search_at, slen, tlen + B->nmem, SEG_MEM, 0};
+        at = align(search_at + slen, 0x1000);
+    }
     qsort(seg, nseg, sizeof *seg, cmp_seg);
 
     memcpy(a->header, head, 0x38);
     wr64(a->header + 0x20, base);   /* the file system table, now past data.arc's end */
+    if (search_at) wr64(a->header + 0x28, search_at);   /* extended search table for one-slot effects */
     a->n = arc_size, a->total = at;
     a->seg = seg, a->nseg = (u32)nseg;
-    a->blob = blob, a->blob_size = tlen + B->nmem;
+    a->blob = blob, a->blob_size = tlen + B->nmem + slen;
     if (B->nfresh > B->nadd_infos + B->ncopied)
         fprintf(stderr, "[mods] %u new FileData for children with no slot of their own \n", B->nfresh - B->nadd_infos - B->ncopied);
     if (B->nadd_infos) fprintf(stderr, "[mods] %u new files added to %u directories\n", B->nadd_infos, B->nrelocs);
@@ -1340,6 +2835,8 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
             (unsigned long long)arc_size, (unsigned long long)at);
     return 1;
 fail:
+    free(synths);
+    free(clones);
     free(order);
     free(pidx);
     free(same);
@@ -1349,18 +2846,29 @@ fail:
     return 0;
 }
 
+/* The model repairs' switches: repair (all of them), hide (0-mesh parts) and mat (a .numdlb's invalid
+ * materials), each on unless its variable is "0"; hide and mat only with repair. */
+static void mod_arc_repairs(int *repair, int *hide, int *mat) {
+    const char *r = getenv("SSBU_MODS_REPAIR"), *h = getenv("SSBU_MODS_REPAIR_HIDE"), *m = getenv("SSBU_MODS_REPAIR_MAT");
+    *repair = !(r && !strcmp(r, "0"));
+    *hide = *repair && !(h && !strcmp(h, "0"));
+    *mat = *repair && !(m && !strcmp(m, "0"));
+}
+
 /* ---- the cache -------------------------------------------------------------------------------- */
 /* "SSBUMODS", u32 version, u32 fingerprint length, the fingerprint, u64 n, u64 total, the 0x38-byte
  * header, u32 segment count, u32 0, u64 blob size, the segments, the blob */
 static char *fingerprint(const u8 head[0x38], const u8 table_head[16], u64 arc_size, const ModArcFile *files, int n, u64 *len) {
-    u64 cap = 256, w;
+    u64 cap = 320, w;
     for (int i = 0; i < n; i++) cap += strlen(files[i].dest) + strlen(files[i].src) + (files[i].dir ? strlen(files[i].dir) : 0) + 72;
     char *s = malloc(cap);
     if (!s) return NULL;
     const char *fresh = getenv("SSBU_MODS_FRESH");
     const char *voices = getenv("SSBU_MODS_VOICES"), *newf = getenv("SSBU_MODS_NEW");
-    w = (u64)snprintf(s, cap, "fresh %d voices %d new %d data.arc %llu ", !(fresh && !strcmp(fresh, "0")), !(voices && !strcmp(voices, "0")),
-                      !(newf && !strcmp(newf, "0")), (unsigned long long)arc_size);
+    int repair, hide, mat;
+    mod_arc_repairs(&repair, &hide, &mat);
+    w = (u64)snprintf(s, cap, "fresh %d voices %d new %d repair %d hide %d mat %d data.arc %llu ", !(fresh && !strcmp(fresh, "0")),
+                      !(voices && !strcmp(voices, "0")), !(newf && !strcmp(newf, "0")), repair, hide, mat, (unsigned long long)arc_size);
     for (int i = 0; i < 0x38; i++) w += (u64)snprintf(s + w, cap - w, "%02x", head[i]);
     for (int i = 0; i < 16; i++) w += (u64)snprintf(s + w, cap - w, "%02x", table_head[i]);
     s[w++] = '\n';
@@ -1368,6 +2876,7 @@ static char *fingerprint(const u8 head[0x38], const u8 table_head[16], u64 arc_s
         w += (u64)snprintf(s + w, cap - w, "%s\t%s\t%llu\t%llu\t%s", files[i].dest, files[i].src,
                            (unsigned long long)files[i].size, (unsigned long long)files[i].mtime, files[i].dir ? files[i].dir : "");
         if (files[i].bank_id) w += (u64)snprintf(s + w, cap - w, "\tbank %u", files[i].bank_id);   /* (only then: the tables kept before stay good) */
+        if (files[i].body_from) w += (u64)snprintf(s + w, cap - w, "\tbody %u", files[i].body_from);
         s[w++] = '\n';
     }
     *len = w;
@@ -1486,6 +2995,7 @@ int mod_arc_setup(ModArc *a, uint64_t arc_size, const ModArcIO *io, const ModArc
     B.sounds_on = !(voices && !strcmp(voices, "0"));
     const char *newf = getenv("SSBU_MODS_NEW");   /* (on unless SSBU_MODS_NEW=0) */
     B.new_on = !(newf && !strcmp(newf, "0"));
+    mod_arc_repairs(&B.repair_on, &B.hide_on, &B.matfix_on);   /* (on unless SSBU_MODS_REPAIR=0, ..._HIDE=0, ..._MAT=0) */
     u32 data_start = rd32(th), decomp = rd32(th + 4), comp = rd32(th + 8);
     u8 *ct = malloc(comp ? comp : 1);
     B.T.t = malloc(decomp ? decomp : 1);

@@ -522,6 +522,21 @@ int ldn_busy(void) {   /* (net_switch: not while the game is in a local wireless
     ReleaseSRWLockShared(&L.lock);
     return busy;
 }
+int ldn_stop(void) {   /* (net_stop: tell peers the room closed before restarting) */
+    AcquireSRWLockExclusive(&L.lock);
+    int sent = 0;
+    if (L.state == LS_AP_CREATED) {
+        ldn_send(NET_BROADCAST, LM_GONE, L.net + NI_SESSION, 16);
+        ldn_state_to(LS_INITIALIZED);
+        sent = 1;
+    } else if (L.state == LS_CONNECTED) {
+        ldn_send(get_u32(L.net + NODE(0)), LM_LEAVE, L.net + NI_SESSION, 16);
+        ldn_state_to(LS_INITIALIZED);
+        sent = 1;
+    }
+    ReleaseSRWLockExclusive(&L.lock);
+    return sent;
+}
 int ldn_role(u32 *host) {   /* (net_relay.c: a room's mods) 1 hosting a network, 2 in another's (*host its host's address), 0 neither */
     AcquireSRWLockShared(&L.lock);
     int role = L.state == LS_AP_CREATED ? 1 : L.state == LS_CONNECTED ? 2 : 0;

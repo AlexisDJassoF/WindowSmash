@@ -510,8 +510,35 @@ class ModArcTests(unittest.TestCase):
         self.assertEqual(got[key][6], lists[key][6])           # (c06: the game's again)
         (self.mods / 'windowsmash.toml').write_text('[mod."Ink-c00"]\ninkling.c06 = "c05"\n')
         check, log = self.build(TEST_GAME_HOOKS='1')
-        self.assertIn('Ink-c00: moved to color 6, where Inkling has another body (skeleton); loaded at its own colors', log)
-        self.assertNotIn('entries moved', log)
+        # Inkling girl (c06) moved onto boy slot (c05): cross-body clone brings girl skeleton, helper
+        # bones, animations, swing.prc, camera, and voice to c05 while leaving untouched boy slots intact.
+        self.assertIn('inkling: cross-body clone c06 -> c05', log)
+        self.assertRegex(log, r"effect.prc: \d+ of its colors' entries moved with them")
+        self.assertEqual(check.get('fighter/inkling/model/body/c05/model.nusktb'),
+                         self.arc.get('fighter/inkling/model/body/c06/model.nusktb'))
+        self.assertEqual(check.get('fighter/inkling/model/body/c05/model.nuhlpb'),
+                         self.arc.get('fighter/inkling/model/body/c06/model.nuhlpb'))
+        self.assertEqual(check.get('fighter/inkling/motion/body/c05/swing.prc'),
+                         self.arc.get('fighter/inkling/motion/body/c06/swing.prc'))
+        self.assertEqual(check.get('fighter/inkling/motion/body/c05/a00wait1.nuanmb'),
+                         self.arc.get('fighter/inkling/motion/body/c06/a00wait1.nuanmb'))
+        self.assertEqual(check.get('sound/bank/fighter_voice/vc_inkling_c05.nus3audio'),
+                         self.arc.get('sound/bank/fighter_voice/vc_inkling_c06.nus3audio'))
+        self.assertEqual(check.get('sound/bank/fighter_voice/vc_inkling_c05.nus3bank'),
+                         self.arc.get('sound/bank/fighter_voice/vc_inkling_c06.nus3bank'))
+        # Untouched boy slot c01 keeps its original boy skeleton, animation, and voice
+        self.assertEqual(check.get('fighter/inkling/model/body/c01/model.nusktb'),
+                         self.arc.get('fighter/inkling/model/body/c01/model.nusktb'))
+        self.assertEqual(check.get('fighter/inkling/motion/body/c01/a00wait1.nuanmb'),
+                         self.arc.get('fighter/inkling/motion/body/c01/a00wait1.nuanmb'))
+        self.assertEqual(check.get('sound/bank/fighter_voice/vc_inkling_c01.nus3audio'),
+                         self.arc.get('sound/bank/fighter_voice/vc_inkling_c01.nus3audio'))
+        # Other multi-body fighters without cross-body cloning still undo cross-body moves
+        if self.arc.locate('fighter/wiifit/model/body/c01/model.nusktb'):
+            self.put('Fit', 'fighter/wiifit/model/body/c00/model.numdlb', self.arc.get('fighter/wiifit/model/body/c00/model.numdlb'))
+            (self.mods / 'windowsmash.toml').write_text('[mod."Fit"]\nwiifit.c00 = "c01"\n')
+            check, log = self.build(TEST_GAME_HOOKS='1')
+            self.assertIn('Fit: moved to color 2, where Wii Fit Trainer has another body (skeleton); loaded at its own colors', log)
 
     def test_a_move_copies_the_games_textures_its_material_names(self):
         # Splatsune Inku's material names textures of c06 it does not bring - the game's (its hair's,
@@ -889,6 +916,533 @@ class ModArcTests(unittest.TestCase):
         (self.dir / 'cut.bntx').write_bytes(data[:0x2000])
         r = subprocess.run([str(Path(self.temp.name) / 'bntx_test'), str(self.dir / 'cut.bntx'), str(self.dir / 'x')], capture_output=True, text=True)
         self.assertIn('error=cut short', r.stdout)
+
+    def test_one_slot_effect_and_trail_patching_and_search_table(self):
+        """Per-color .eff and trail_cXX .nutexb files are auto-added to fighter/<f>/cXX, patched with
+        _C<XX> names, indexed in data.arc's search table under effect/fighter/<f>_c<XX>[/trail],
+        and survive a table.bin cache round-trip without disturbing vanilla effects."""
+        import zlib
+        from compression import zstd
+        from arc import Arc
+
+        def h40(s):
+            return (len(s) << 32) | (zlib.crc32(s.lower().encode()) & 0xFFFFFFFF)
+
+        orig_mario_eff = self.arc.get('effect/fighter/mario/ef_mario.eff')
+        orig_lucina_eff = self.arc.get('effect/fighter/lucina/ef_lucina.eff')
+        orig_lucina_trail = self.arc.get('effect/fighter/lucina/trail/tex_lucina_sword1.nutexb')
+        self.assertIsNotNone(orig_mario_eff)
+        self.assertIsNotNone(orig_lucina_eff)
+        self.assertIsNotNone(orig_lucina_trail)
+
+        # Mario White style: no config.json at all; Lucina Maelle style: .eff + trail_c01
+        self.put('mario_c07', 'effect/fighter/mario/ef_mario_c07.eff', orig_mario_eff)
+        self.put('lucina_c01', 'effect/fighter/lucina/ef_lucina_c01.eff', orig_lucina_eff)
+        self.put('lucina_c01', 'effect/fighter/lucina/trail_c01/tex_lucina_sword1.nutexb', orig_lucina_trail)
+
+        cache = self.dir / 'table.bin'
+        for cached in (False, True):
+            arc, log = self.build(cache=str(cache))
+            self.assertIsNotNone(arc, log)
+            read = arc.read
+
+            # Vanilla effects and trails stay untouched
+            self.assertEqual(arc.get('effect/fighter/mario/ef_mario.eff'), orig_mario_eff)
+            self.assertEqual(arc.get('effect/fighter/lucina/ef_lucina.eff'), orig_lucina_eff)
+            self.assertEqual(arc.get('effect/fighter/lucina/trail/tex_lucina_sword1.nutexb'), orig_lucina_trail)
+
+            # Patched EFFN: all c_eff names end with _C07 / _C01; c_a + c_c names and VFXB untouched
+            for path, orig, suf in (
+                ('effect/fighter/mario/ef_mario_c07.eff', orig_mario_eff, '_C07'),
+                ('effect/fighter/lucina/ef_lucina_c01.eff', orig_lucina_eff, '_C01'),
+            ):
+                got = arc.get(path)
+                self.assertIsNotNone(got, f'{path} missing (cached={cached})\n{log}')
+                self.assertEqual(got[:4], b'EFFN')
+                c_eff, c_a, c_c, pages = struct.unpack_from('<hhhh', got, 8)
+                oc_eff, oc_a, oc_c, opages = struct.unpack_from('<hhhh', orig, 8)
+                self.assertEqual((c_eff, c_a, c_c), (oc_eff, oc_a, oc_c))
+                vfxb_off = pages << 12
+                self.assertEqual(got[vfxb_off:], orig[opages << 12:])
+                str_off = 0x10 + c_eff * 16 + c_c * 4 + c_a
+                p1, p0 = str_off, str_off
+                for _ in range(c_eff):
+                    n1 = got.index(b'\0', p1)
+                    n0 = orig.index(b'\0', p0)
+                    s1 = got[p1:n1].decode('ascii')
+                    s0 = orig[p0:n0].decode('ascii')
+                    self.assertEqual(s1, s0 + suf)
+                    p1, p0 = n1 + 1, n0 + 1
+                for _ in range(c_a + c_c):
+                    n1 = got.index(b'\0', p1)
+                    n0 = orig.index(b'\0', p0)
+                    self.assertEqual(got[p1:n1], orig[p0:n0])
+                    p1, p0 = n1 + 1, n0 + 1
+
+            # Patched trail nutexb: XNT footer texture name suffixed with _C01
+            got_trail = arc.get('effect/fighter/lucina/trail_c01/tex_lucina_sword1.nutexb')
+            self.assertIsNotNone(got_trail)
+            self.assertEqual(len(got_trail), len(orig_lucina_trail))
+            self.assertEqual(got_trail[-0x70:-0x6c], b' XNT')
+            tname = got_trail[-0x6c:-0x2c].split(b'\0', 1)[0].decode('ascii')
+            self.assertEqual(tname, 'TEX_LUCINA_SWORD1_C01')
+
+            # Extended search table at header+0x28
+            head = read(0, 0x38)
+            search_off, = struct.unpack_from('<Q', head, 0x28)
+            dstart, decomp, comp, _ = struct.unpack('<4I', read(search_off, 16))
+            sraw = zstd.decompress(read(search_off + dstart, comp))
+            self.assertEqual(len(sraw), decomp)
+            sec_sz, fcnt, picnt, pcnt = struct.unpack_from('<QIII', sraw, 0)
+            self.assertEqual(sec_sz, decomp)
+            off_fl = 0x14
+            off_f = off_fl + fcnt * 8
+            off_pl = off_f + fcnt * 32
+            off_pi = off_pl + pcnt * 8
+            off_p = off_pi + picnt * 4
+
+            fl = struct.unpack_from(f'<{fcnt}Q', sraw, off_fl)
+            pl = struct.unpack_from(f'<{pcnt}Q', sraw, off_pl)
+            self.assertTrue(all((fl[i] & 0xFFFFFFFFFF) <= (fl[i + 1] & 0xFFFFFFFFFF) for i in range(fcnt - 1)))
+            self.assertTrue(all((pl[i] & 0xFFFFFFFFFF) <= (pl[i + 1] & 0xFFFFFFFFFF) for i in range(pcnt - 1)))
+
+            fl_map = {v & 0xFFFFFFFFFF: v >> 40 for v in fl}
+            pl_map = {v & 0xFFFFFFFFFF: v >> 40 for v in pl}
+
+            def dir_children(vdir):
+                fi = fl_map[h40(vdir)]
+                self.assertIn(h40(vdir), pl_map)
+                pi_idx = pl_map[h40(vdir)]
+                rp, = struct.unpack_from('<I', sraw, off_pi + pi_idx * 4)
+                p_parent = struct.unpack_from('<Q', sraw, off_p + rp * 32 + 8)[0]
+                self.assertEqual(p_parent >> 40, 0x400000)
+                first_child, count = struct.unpack_from('<II', sraw, off_f + fi * 32 + 24)
+                out = []
+                cur = first_child
+                for _ in range(count):
+                    c_rp, = struct.unpack_from('<I', sraw, off_pi + cur * 4)
+                    c_path, c_par, _, c_ext = struct.unpack_from('<4Q', sraw, off_p + c_rp * 32)
+                    out.append((c_path & 0xFFFFFFFFFF, c_par >> 40, c_ext & 0xFFFFFFFFFF))
+                    cur = c_path >> 40
+                self.assertEqual(cur, 0xFFFFFF)
+                return out
+
+            m_kids = dir_children('effect/fighter/mario_c07')
+            self.assertEqual(m_kids, [(h40('effect/fighter/mario/ef_mario_c07.eff'), 0, h40('eff'))])
+
+            l_kids = dir_children('effect/fighter/lucina_c01')
+            self.assertEqual(l_kids, [
+                (h40('effect/fighter/lucina_c01/trail'), 0x400000, 0),
+                (h40('effect/fighter/lucina/ef_lucina_c01.eff'), 0, h40('eff')),
+            ])
+
+            lt_kids = dir_children('effect/fighter/lucina_c01/trail')
+            self.assertEqual(lt_kids, [
+                (h40('effect/fighter/lucina/trail_c01/tex_lucina_sword1.nutexb'), 0, h40('nutexb')),
+            ])
+
+    @staticmethod
+    def _ssbh_mesh_names(shb):
+        o_off, o_cnt = struct.unpack_from('<QQ', shb, 0x88)
+        out = []
+        for i in range(o_cnt):
+            obj = 0x88 + o_off + i * 0xd0
+            noff, = struct.unpack_from('<Q', shb, obj)
+            end = shb.index(0, obj + noff)
+            out.append(shb[obj + noff:end].decode('ascii'))
+        return out
+
+    @staticmethod
+    def _numshexb_names(ex):
+        """Each mesh's group full name (the size at 0x00 and the name offset at 0x50 vary in real files)."""
+        _tot, ocnt, _gcnt = struct.unpack_from('<QII', ex, 0)
+        _aoff, goff, eoff, _foff = struct.unpack_from('<QQQQ', ex, 0x10)
+        out = []
+        for i in range(ocnt):
+            gi, = struct.unpack_from('<I', ex, eoff + i * 16)
+            fn_off, = struct.unpack_from('<Q', ex, goff + gi * 32 + 16)
+            end = ex.index(0, fn_off)
+            out.append(ex[fn_off:end].decode('ascii'))
+        return out
+
+    @staticmethod
+    def _numshexb_spheres(ex):
+        """(the AllData sphere, {group full name: sphere}) of a model.numshexb"""
+        _tot, _ocnt, gcnt = struct.unpack_from('<QII', ex, 0)
+        aoff, goff = struct.unpack_from('<QQ', ex, 0x10)
+        groups = {}
+        for g in range(gcnt):
+            fn_off, = struct.unpack_from('<Q', ex, goff + g * 32 + 16)
+            groups[ex[fn_off:ex.index(0, fn_off)].decode('ascii')] = struct.unpack_from('<4f', ex, goff + g * 32)
+        return struct.unpack_from('<4f', ex, aoff), groups
+
+    @staticmethod
+    def _mesh_spheres(shb):
+        """(name, sphere) of each MeshObject of a model.numshb"""
+        o_off, o_cnt = struct.unpack_from('<QQ', shb, 0x88)
+        out = []
+        for i in range(o_cnt):
+            obj = 0x88 + o_off + i * 0xd0
+            noff, = struct.unpack_from('<Q', shb, obj)
+            out.append((shb[obj + noff:shb.index(0, obj + noff)].decode('ascii'), struct.unpack_from('<4f', shb, obj + 0x5c)))
+        return out
+
+    def _assert_inside(self, inner, outer, what):
+        d = sum((a - b) ** 2 for a, b in zip(inner[:3], outer[:3])) ** 0.5
+        self.assertLessEqual(d + inner[3], outer[3] + 0.001, f'{what}: {inner} not inside {outer}')
+
+    @staticmethod
+    def _touched(shb):
+        """The same model.numshb with its own bounding radius nudged: a mod's file, not the game's (same meshes)."""
+        out = bytearray(shb)
+        r, = struct.unpack_from('<f', out, 0x2c)
+        struct.pack_into('<f', out, 0x2c, r + 0.25)
+        return bytes(out)
+
+    def _swapped_names(self, shb):
+        """model.numshb with mesh 0's name swapped with the first mesh of another name (the game's .numshexb no longer fits)"""
+        out = bytearray(shb)
+        names = self._ssbh_mesh_names(shb)
+        other = next(i for i, name in enumerate(names) if name != names[0])
+        o_off, _ = struct.unpack_from('<QQ', out, 0x88)
+        obj0, obj1 = 0x88 + o_off, 0x88 + o_off + other * 0xd0
+        n0 = obj0 + struct.unpack_from('<Q', out, obj0)[0]
+        n1 = obj1 + struct.unpack_from('<Q', out, obj1)[0]
+        struct.pack_into('<Q', out, obj0, n1 - obj0)
+        struct.pack_into('<Q', out, obj1, n0 - obj1)
+        return bytes(out)
+
+    def test_auto_generates_and_repairs_numshexb(self):
+        """Missing or mismatched model.numshexb is auto-generated from model.numshb (and survives cache)."""
+        base = 'fighter/mario/model/body/c{:02d}/'
+        orig_shb = self.arc.get(base.format(0) + 'model.numshb')
+        orig_ex2 = self.arc.get(base.format(2) + 'model.numshexb')
+        if not orig_shb or not orig_ex2:
+            self.skipTest('no Mario body model in this data.arc')
+
+        # Swap mesh 0 with the first mesh having a different name so vanilla model.numshexb no longer matches
+        mod_shb = bytearray(orig_shb)
+        orig_names = self._ssbh_mesh_names(orig_shb)
+        other = next(i for i, name in enumerate(orig_names) if name != orig_names[0])
+        o_off, o_cnt = struct.unpack_from('<QQ', mod_shb, 0x88)
+        obj0, obj1 = 0x88 + o_off, 0x88 + o_off + other * 0xd0
+        n0 = obj0 + struct.unpack_from('<Q', mod_shb, obj0)[0]
+        n1 = obj1 + struct.unpack_from('<Q', mod_shb, obj1)[0]
+        struct.pack_into('<Q', mod_shb, obj0, n1 - obj0)
+        struct.pack_into('<Q', mod_shb, obj1, n0 - obj1)
+        expected_names = self._ssbh_mesh_names(bytes(mod_shb))
+        self.assertNotEqual(expected_names, orig_names)
+
+        # c00: missing model.numshexb -> synthesized via SEG_MEM
+        self.put('SwapA', base.format(0) + 'model.numshb', bytes(mod_shb))
+        # c01: corrupted model.numshexb supplied by mod -> repaired via a->over
+        self.put('SwapB', base.format(1) + 'model.numshb', bytes(mod_shb))
+        self.put('SwapB', base.format(1) + 'model.numshexb', b'\x00' * 64)
+
+        cache = self.dir / 'table.bin'
+        for cached in (False, True):
+            check, log = self.build(cache=str(cache))
+            self.assertIsNotNone(check, log)
+            if not cached:
+                self.assertIn('generated missing .numshexb', log)
+                self.assertIn('repaired .numshexb', log)
+            else:
+                self.assertIn('cache=1', log)
+            self.assertEqual(self._numshexb_names(check.get(base.format(0) + 'model.numshexb')), expected_names)
+            self.assertEqual(self._numshexb_names(check.get(base.format(1) + 'model.numshexb')), expected_names)
+            self.assertEqual(check.get(base.format(2) + 'model.numshexb'), orig_ex2)
+
+    def test_auto_hides_empty_zero_mesh_model(self):
+        """A 0-mesh model.numshb keeps vanilla geometry and scales bone 0 of model.nusktb by 0.0001."""
+        base = 'fighter/mario/model/body/c{:02d}/'
+        orig_shb = self.arc.get(base.format(0) + 'model.numshb')
+        orig_dlb = self.arc.get(base.format(0) + 'model.numdlb')
+        orig_skt = self.arc.get(base.format(0) + 'model.nusktb')
+        if not orig_shb or not orig_dlb or not orig_skt:
+            self.skipTest('no Mario body model in this data.arc')
+
+        empty_shb = bytearray(orig_shb)
+        struct.pack_into('<Q', empty_shb, 0x90, 0)   # objects_cnt = 0
+
+        # c00: no mod nusktb -> hides vanilla skeleton via SEG_MEM SynthReplace
+        self.put('HideA', base.format(0) + 'model.numshb', bytes(empty_shb))
+        self.put('HideA', base.format(0) + 'model.numdlb', b'fake_dlb_should_drop')
+        # c01: mod supplies its own nusktb -> hides via a->over
+        self.put('HideB', base.format(1) + 'model.numshb', bytes(empty_shb))
+        self.put('HideB', base.format(1) + 'model.nusktb', orig_skt)
+
+        lo, = struct.unpack_from('<Q', orig_skt, 0x48)
+        m_base = 0x48 + lo
+        orig_m = struct.unpack_from('<16f', orig_skt, m_base)
+
+        cache = self.dir / 'table.bin'
+        for cached in (False, True):
+            check, log = self.build(cache=str(cache))
+            self.assertIsNotNone(check, log)
+            if not cached:
+                self.assertIn('0-mesh model kept as game\'s geometry and hidden via skeleton root scale', log)
+            self.assertEqual(check.get(base.format(0) + 'model.numshb'), orig_shb)
+            self.assertEqual(check.get(base.format(0) + 'model.numdlb'), orig_dlb)
+            self.assertEqual(check.get(base.format(1) + 'model.numshb'), orig_shb)
+            for c in (0, 1):
+                got_skt = check.get(base.format(c) + 'model.nusktb')
+                got_m = struct.unpack_from('<16f', got_skt, m_base)
+                for idx in (0, 1, 2, 4, 5, 6, 8, 9, 10):
+                    self.assertAlmostEqual(got_m[idx], orig_m[idx] * 0.0001, places=6)
+                for idx in (3, 7, 11, 12, 13, 14, 15):
+                    self.assertAlmostEqual(got_m[idx], orig_m[idx], places=6)
+            self.assertEqual(check.get(base.format(2) + 'model.nusktb'), self.arc.get(base.format(2) + 'model.nusktb'))
+
+    def test_auto_adds_unlisted_real_nutexb_referenced_by_material(self):
+        """A real .nutexb (XET footer) referenced by a real SSBH model.numatb is auto-added without config.json."""
+        base = 'fighter/mario/model/body/c00/'
+        orig_mat = self.arc.get(base + 'model.numatb')
+        orig_tex = self.arc.get(base + 'def_mario_001_col.nutexb')
+        if not orig_mat or not orig_tex:
+            self.skipTest('no Mario c00 material/texture in this data.arc')
+        self.assertEqual(orig_tex[-8:-4], b' XET')
+
+        # Redirect the first Texture0 (pid 0x5c) string attribute to a new texture name
+        mat = bytearray(orig_mat)
+        while len(mat) % 4:
+            mat.append(0)
+        new_name = b'custom_auto_tex_col\x00'
+        name_off = len(mat)
+        mat.extend(new_name)
+        eoff, ecnt = struct.unpack_from('<QQ', mat, 0x18)
+        ebase = 0x18 + eoff
+        patched = False
+        for i in range(ecnt):
+            eo = ebase + i * 32
+            aoff, acnt = struct.unpack_from('<QQ', mat, eo + 8)
+            abase = eo + 8 + aoff
+            for j in range(acnt):
+                ao = abase + j * 24
+                pid, doff, dt = struct.unpack_from('<QQQ', mat, ao)
+                if dt == 11 and pid == 0x5c:
+                    so = ao + 8 + doff
+                    struct.pack_into('<Q', mat, so, name_off - so)
+                    patched = True
+                    break
+            if patched:
+                break
+        self.assertTrue(patched)
+
+        self.put('AutoTex', base + 'model.numatb', bytes(mat))
+        self.put('AutoTex', base + 'custom_auto_tex_col.nutexb', orig_tex)
+
+        cache = self.dir / 'table.bin'
+        for cached in (False, True):
+            check, log = self.build(cache=str(cache))
+            self.assertIsNotNone(check, log)
+            if not cached:
+                self.assertIn('new texture referenced by material, auto-added to fighter/mario/c00', log)
+                self.assertNotIn('replaced', log)
+            self.assertEqual(check.get(base + 'custom_auto_tex_col.nutexb'), orig_tex)
+            self.assertEqual(check.get(base + 'model.numatb'), bytes(mat))
+
+        # Respects SSBU_MODS_NEW=0
+        check_off, log_off = self.build(SSBU_MODS_NEW='0')
+        self.assertNotIn('auto-added to fighter/mario/c00', log_off)
+
+    def test_missing_texture_and_invalid_material_fallbacks(self):
+        """Missing textures in model.numatb fall back to built-in defaults; bad materials in model.numdlb fall back."""
+        base = 'fighter/mario/model/body/c00/'
+        orig_mat = self.arc.get(base + 'model.numatb')
+        orig_dlb = self.arc.get(base + 'model.numdlb')
+        if not orig_mat or not orig_dlb:
+            self.skipTest('no Mario c00 material/model in this data.arc')
+
+        # Patch one Texture0 (0x5c -> gray), one Texture4 (0x60 -> normal), one Texture6 (0x62 -> params) to missing names
+        mat = bytearray(orig_mat)
+        while len(mat) % 4:
+            mat.append(0)
+        targets = {}
+        eoff, ecnt = struct.unpack_from('<QQ', mat, 0x18)
+        ebase = 0x18 + eoff
+        first_mat_label = None
+        for i in range(ecnt):
+            eo = ebase + i * 32
+            if first_mat_label is None:
+                lo, = struct.unpack_from('<Q', mat, eo)
+                first_mat_label = mat[eo + lo:mat.index(0, eo + lo)].decode('ascii')
+            aoff, acnt = struct.unpack_from('<QQ', mat, eo + 8)
+            abase = eo + 8 + aoff
+            for j in range(acnt):
+                ao = abase + j * 24
+                pid, doff, dt = struct.unpack_from('<QQQ', mat, ao)
+                if dt == 11 and pid in (0x5c, 0x60, 0x62) and pid not in targets:
+                    so = ao + 8 + doff
+                    noff = len(mat)
+                    mat.extend(f'missing_tex_{pid:x}\x00'.encode('ascii'))
+                    while len(mat) % 4:
+                        mat.append(0)
+                    struct.pack_into('<Q', mat, so, noff - so)
+                    targets[pid] = so
+        self.assertEqual(set(targets), {0x5c, 0x60, 0x62})
+
+        # Patch entry 0 of model.numdlb to empty string and entry 1 to nonexistent material label
+        dlb = bytearray(orig_dlb)
+        while len(dlb) % 4:
+            dlb.append(0)
+        empty_off = len(dlb)
+        dlb.extend(b'\x00\x00\x00\x00')
+        bad_off = len(dlb)
+        dlb.extend(b'NoSuchMat\x00\x00\x00')
+        deoff, decnt = struct.unpack_from('<QQ', dlb, 0x48)
+        self.assertGreaterEqual(decnt, 2)
+        dbase = 0x48 + deoff
+        struct.pack_into('<Q', dlb, dbase + 16, empty_off - (dbase + 16))
+        struct.pack_into('<Q', dlb, dbase + 24 + 16, bad_off - (dbase + 24 + 16))
+
+        self.put('BrokenMat', base + 'model.numatb', bytes(mat))
+        self.put('BrokenMat', base + 'model.numdlb', bytes(dlb))
+
+        cache = self.dir / 'table.bin'
+        for cached in (False, True):
+            check, log = self.build(cache=str(cache))
+            self.assertIsNotNone(check, log)
+            if not cached:
+                self.assertIn('replaced 3 missing texture reference(s) with game defaults', log)
+                self.assertIn('fixed 2 invalid material reference(s)', log)
+            got_mat = check.get(base + 'model.numatb')
+            got_dlb = check.get(base + 'model.numdlb')
+
+            def read_rel(buf, pos):
+                rel, = struct.unpack_from('<Q', buf, pos)
+                end = buf.index(0, pos + rel)
+                return buf[pos + rel:end].decode('ascii')
+
+            self.assertEqual(read_rel(got_mat, targets[0x5c]), '/common/shader/sfxpbs/default_gray')
+            self.assertEqual(read_rel(got_mat, targets[0x60]), '/common/shader/sfxpbs/default_normal')
+            self.assertEqual(read_rel(got_mat, targets[0x62]), '/common/shader/sfxpbs/default_params')
+            self.assertEqual(read_rel(got_dlb, dbase + 16), first_mat_label)
+            self.assertEqual(read_rel(got_dlb, dbase + 24 + 16), first_mat_label)
+
+    def test_numshexb_with_other_header_values_is_left(self):
+        """A .numshexb whose meshes fit its .numshb is served as the mod has it, whatever its size at 0x00 or 0x50 say."""
+        base = 'fighter/mario/model/body/c{:02d}/'
+        shb, ex = self.arc.get(base.format(0) + 'model.numshb'), self.arc.get(base.format(0) + 'model.numshexb')
+        if not shb or not ex:
+            self.skipTest('no Mario body model in this data.arc')
+        zero_size, other_name = bytearray(ex), bytearray(ex)
+        struct.pack_into('<Q', zero_size, 0, 0)
+        struct.pack_into('<Q', other_name, 0x50, 0x68)
+        self.put('ZeroSize', base.format(0) + 'model.numshb', self._touched(shb))
+        self.put('ZeroSize', base.format(0) + 'model.numshexb', bytes(zero_size))
+        self.put('OtherName', base.format(1) + 'model.numshb', self._touched(shb))
+        self.put('OtherName', base.format(1) + 'model.numshexb', bytes(other_name))
+        check, log = self.build()
+        self.assertIsNotNone(check, log)
+        self.assertNotIn('.numshexb (', log)
+        self.assertEqual(check.get(base.format(0) + 'model.numshexb'), bytes(zero_size))
+        self.assertEqual(check.get(base.format(1) + 'model.numshexb'), bytes(other_name))
+
+    def test_numshexb_with_another_count_is_made_with_spheres_around_its_meshes(self):
+        """Another mesh count: repaired with the .numshb's meshes; made from nothing, each group's sphere holds its meshes'
+        and the AllData sphere the groups' - Mario's eyes as the game has them."""
+        base = 'fighter/mario/model/body/c{:02d}/'
+        shb, ex = self.arc.get(base.format(0) + 'model.numshb'), self.arc.get(base.format(0) + 'model.numshexb')
+        if not shb or not ex:
+            self.skipTest('no Mario body model in this data.arc')
+        n = len(self._ssbh_mesh_names(shb))
+        five = bytearray(ex)
+        struct.pack_into('<I', five, 8, 5)
+        self.put('Five', base.format(0) + 'model.numshb', self._touched(shb))
+        self.put('Five', base.format(0) + 'model.numshexb', bytes(five))
+        self.put('Zeros', base.format(1) + 'model.numshb', self._touched(shb))
+        self.put('Zeros', base.format(1) + 'model.numshexb', b'\x00' * 64)
+        check, log = self.build()
+        self.assertIsNotNone(check, log)
+        self.assertIn(f'repaired .numshexb ({n} meshes; count 5 vs {n})', log)
+        self.assertIn(f'repaired .numshexb ({n} meshes; count 0 vs {n})', log)
+        names = self._ssbh_mesh_names(shb)
+        game_all, game_groups = self._numshexb_spheres(ex)
+        for c in (0, 1):
+            got = check.get(base.format(c) + 'model.numshexb')
+            self.assertEqual(self._numshexb_names(got), names)
+            all_s, groups = self._numshexb_spheres(got)
+            for g in groups.values():
+                self._assert_inside(g, all_s, f'c{c:02d} group in AllData')
+        # c00 kept the game's group spheres (its .numshexb names them); c01's are made
+        self.assertEqual(self._numshexb_spheres(check.get(base.format(0) + 'model.numshexb'))[1], game_groups)
+        _, made = self._numshexb_spheres(check.get(base.format(1) + 'model.numshexb'))
+        for name, s in self._mesh_spheres(shb):
+            self._assert_inside(s, made[name], name)
+        eye = 'Mario_Eye_VIS_O_OBJShape'
+        if eye in game_groups:
+            for a, b in zip(made[eye], game_groups[eye]):
+                self.assertAlmostEqual(a, b, delta=0.01)
+
+    def test_numshexb_with_names_in_another_order_keeps_its_spheres(self):
+        """Same count, names in another order: rebuilt with the .numshb's order, each group's sphere as the mod had it."""
+        base = 'fighter/mario/model/body/c00/'
+        shb, ex = self.arc.get(base + 'model.numshb'), self.arc.get(base + 'model.numshexb')
+        if not shb or not ex:
+            self.skipTest('no Mario body model in this data.arc')
+        mod_shb = self._swapped_names(shb)
+        self.put('Order', base + 'model.numshb', mod_shb)
+        self.put('Order', base + 'model.numshexb', ex)
+        check, log = self.build()
+        self.assertIsNotNone(check, log)
+        self.assertIn('repaired .numshexb', log)
+        self.assertIn('; name at 0)', log)
+        got = check.get(base + 'model.numshexb')
+        self.assertEqual(self._numshexb_names(got), self._ssbh_mesh_names(mod_shb))
+        self.assertEqual(self._numshexb_spheres(got)[1], self._numshexb_spheres(ex)[1])
+
+    def test_made_numshexb_is_only_its_colors(self):
+        """A .numshexb made for a color the mod brings no .numshexb for: the colors sharing the game's file keep it."""
+        base = 'fighter/fox/model/body/c{:02d}/'
+        shb, ex = self.arc.get(base.format(0) + 'model.numshb'), self.arc.get(base.format(0) + 'model.numshexb')
+        if not shb or not ex or self.arc.locate(base.format(0) + 'model.numshexb')[0] != self.arc.locate(base.format(1) + 'model.numshexb')[0]:
+            self.skipTest('no Fox body .numshexb shared by c00 and c01 in this data.arc')
+        mod_shb = self._swapped_names(shb)
+        self.put('FoxSwap', base.format(0) + 'model.numshb', mod_shb)
+        check, log = self.build()
+        self.assertIsNotNone(check, log)
+        self.assertIn('generated missing .numshexb', log)
+        self.assertEqual(self._numshexb_names(check.get(base.format(0) + 'model.numshexb')), self._ssbh_mesh_names(mod_shb))
+        for c in range(1, 8):
+            self.assertEqual(check.get(base.format(c) + 'model.numshexb'), ex, f'c{c:02d}')
+
+    def test_repairs_off(self):
+        """SSBU_MODS_REPAIR=0: no model repair at all, the mod's files as they are; changing it builds the table again."""
+        base = 'fighter/mario/model/body/c{:02d}/'
+        shb, ex = self.arc.get(base.format(0) + 'model.numshb'), self.arc.get(base.format(0) + 'model.numshexb')
+        if not shb or not ex:
+            self.skipTest('no Mario body model in this data.arc')
+        five = bytearray(ex)
+        struct.pack_into('<I', five, 8, 5)
+        self.put('Five', base.format(0) + 'model.numshb', self._touched(shb))
+        self.put('Five', base.format(0) + 'model.numshexb', bytes(five))
+        empty = bytearray(shb)
+        struct.pack_into('<Q', empty, 0x90, 0)
+        self.put('Empty', base.format(1) + 'model.numshb', bytes(empty))
+        cache = self.dir / 'table.bin'
+        check, log = self.build(cache=str(cache))
+        self.assertIsNotNone(check, log)
+        self.assertIn('repaired .numshexb', log)
+        self.assertIn('hidden via skeleton', log)
+
+        check, log = self.build(cache=str(cache), SSBU_MODS_REPAIR='0')
+        self.assertIsNotNone(check, log)
+        self.assertNotIn('cache=1', log)
+        for said in ('repaired', 'generated missing', 'hidden via skeleton', 'missing texture', 'invalid material', 'auto-added'):
+            self.assertNotIn(said, log)
+        self.assertEqual(check.get(base.format(0) + 'model.numshexb'), bytes(five))
+        self.assertEqual(check.get(base.format(1) + 'model.numshb'), bytes(empty))
+        check, log = self.build(cache=str(cache), SSBU_MODS_REPAIR='0')
+        self.assertIn('cache=1', log)
+
+        # only the hiding off: the empty part is served as it is, the .numshexb still repaired
+        check, log = self.build(cache=str(cache), SSBU_MODS_REPAIR_HIDE='0')
+        self.assertIsNotNone(check, log)
+        self.assertNotIn('cache=1', log)
+        self.assertNotIn('hidden via skeleton', log)
+        self.assertIn('repaired .numshexb', log)
+        self.assertEqual(check.get(base.format(1) + 'model.numshb'), bytes(empty))
+        self.assertEqual(check.get(base.format(1) + 'model.nusktb'), self.arc.get(base.format(1) + 'model.nusktb'))
 
 if __name__ == '__main__':
     unittest.main()

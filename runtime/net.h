@@ -54,6 +54,7 @@ void net_stop(void);                 /* leave the relay and close the router's p
  * a local wireless network (its players would be cut off): left as it is then. */
 enum { NET_SWITCH_DONE, NET_SWITCH_BUSY, NET_SWITCH_RESTART };
 int net_switch(void);
+void net_room_mods_handled(void);    /* prestart room_phase already asked this private room's host */
 
 int net_configured(void);            /* netplay asked for (host or join) */
 int net_log(void);                   /* SSBU_NET_LOG */

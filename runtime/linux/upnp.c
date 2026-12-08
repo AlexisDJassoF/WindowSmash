@@ -6,6 +6,7 @@
  * asking when the game's relay starts). */
 #define _GNU_SOURCE 1
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -52,6 +53,7 @@ static int http(const char *host, u16 port, const char *request, char *out, size
     if (getaddrinfo(host, ports, &hints, &res) || !res) return 0;
     int s = socket(AF_INET, SOCK_STREAM, 0), status = 0;
     if (s >= 0) {
+        fcntl(s, F_SETFD, FD_CLOEXEC);
         timeouts(s, 3000);
         if (!connect(s, res->ai_addr, res->ai_addrlen) && send(s, request, strlen(request), MSG_NOSIGNAL) == (ssize_t)strlen(request)) {
             size_t n = 0;
@@ -99,6 +101,7 @@ static int soap(const char *action, const char *args, char *reply, size_t cap) {
 static int discover(void) {
     int s = socket(AF_INET, SOCK_DGRAM, 0);
     if (s < 0) return 0;
+    fcntl(s, F_SETFD, FD_CLOEXEC);
     timeouts(s, 2500);
     struct sockaddr_in to = {0};
     to.sin_family = AF_INET;

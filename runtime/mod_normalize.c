@@ -364,6 +364,29 @@ int mod_normalize_analyze(const ModInfo *m, const char *root, ModReport *out) {
                                          p, missing, missing == 1 ? "" : "s");
                             free(orig);
                         }
+                    } else if (l > 7 && !strcmp(p + l - 7, ".numshb") && l + 3 < 300) {
+                        char hx[300];
+                        snprintf(hx, sizeof hx, "%.*s.numshexb", (int)(l - 7), p);
+                        if (find_path(m, hx) < 0) {
+                            uint64_t gn = 0;
+                            unsigned char *orig = mod_game_file_hook(hx, &gn);
+                            if (orig) {
+                                if (gn >= 16) {
+                                    uint32_t vcnt = rd32(orig + 8);
+                                    size_t mn = 0;
+                                    unsigned char *mine = mod_file(m, root, k, &mn);
+                                    if (mine && mn >= 0x98 && !memcmp(mine, "HBSS", 4) && !memcmp(mine + 0x10, "HSEM", 4)) {
+                                        uint64_t mcnt = (uint64_t)rd32(mine + 0x90) | ((uint64_t)rd32(mine + 0x94) << 32);
+                                        if (mcnt > vcnt)
+                                            ok = add(r, k, NR_MISSING_MESHEX, NF_WARNING, NFIX_NONE, NULL,
+                                                     "%s has %llu meshes, more than the game's %s (%u), and no .numshexb: can hang match loading",
+                                                     p, (unsigned long long)mcnt, hx, vcnt);
+                                    }
+                                    free(mine);
+                                }
+                                free(orig);
+                            }
+                        }
                     }
                 }
             }

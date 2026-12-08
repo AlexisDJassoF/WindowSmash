@@ -18,6 +18,7 @@
 #include "host.h"
 #include "mod_normalize.h"
 #include "mod_arc.h"
+#include "mod_eff.h"
 #include "mod_recovery.h"
 #include "mod_cache.h"
 #include "mod_room.h"
@@ -275,8 +276,10 @@ static BOOL CALLBACK mods_init(PINIT_ONCE o, PVOID p, PVOID *ctx) {
     CreateDirectoryA(cache, NULL);
     snprintf(cache + strlen(cache), sizeof cache - strlen(cache), "/table.bin");
     u64 t0 = GetTickCount64();
-    if (mod_arc_setup(&mods.arc, arc->size, &mods.io, mods.files, n, cache))
+    if (mod_arc_setup(&mods.arc, arc->size, &mods.io, mods.files, n, cache)) {
+        mod_eff_load_arc(&mods.arc);
         fprintf(stderr, "[mods] data.arc with %d mod files ready in %llu ms\n", n, (unsigned long long)(GetTickCount64() - t0));
+    }
     return TRUE;
 }
 

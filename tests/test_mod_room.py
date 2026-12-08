@@ -57,8 +57,10 @@ class RoomTests(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(data)
 
-    def run_room(self, script, *opts):
+    def run_room(self, script, *opts, extra_env=None):
         base = {k: v for k, v in os.environ.items() if not k.startswith('SSBU_')}
+        if extra_env:
+            base.update(extra_env)
         r = subprocess.run([str(self.exe), str(self.host), str(self.mine), script, *opts], capture_output=True, text=True, env=base,
                            timeout=60, cwd=self.dir)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -190,6 +192,28 @@ class RoomTests(unittest.TestCase):
         out = self.run_room('w', 'lobby')   # (the next time: nothing to download - Restart and rejoin offered)
         self.assertEqual(out['steps'][-1][0], AFTER)
         self.assertIn('are here', out['title'])
+
+    def test_private_room_joined_in_game_dialog_download_and_restart(self):
+        # Joining a private host while the game is already running (e.g. via F9): dialog opens over the game
+        # (including gameplay mods), downloads behind the game, then offers Restart and rejoin.
+        self.skins()
+        out = self.run_room('wla', 'private-live')
+        self.assertEqual([s for s, _, _ in out['steps']], [DIALOG, DIALOG, FETCHING])
+        self.assertEqual(out['steps'][-1][1], EV_PLAY)
+        self.assertEqual(out['show'], '2')
+        self.assertFalse(any('cannot be had here' in t for _, t in out['lines']))
+        shutil.rmtree(self.dir / 'me' / 'mods_join', ignore_errors=True)
+        out = self.run_room('wlaw', 'private-live')
+        self.assertEqual(out['steps'][-1][0], AFTER)
+        self.assertEqual(out['buttons'], ['Restart and rejoin', 'Later'])
+        self.assertTrue(any('restarts directly into this room' in t for _, t in out['lines']), out['lines'])
+        shutil.rmtree(self.dir / 'me' / 'mods_join')
+        out = self.run_room('wlawa', 'private-live')
+        self.assertEqual(out['steps'][-1][1], EV_RESTART)
+        self.assertEqual((out['env'], out['keep']), ('0000000000001234:mirror', '1'))
+        # After restarting with SSBU_ROOM_MODS active, rejoining the same host stays silent (IDLE).
+        out = self.run_room('w', 'private-live', extra_env={'SSBU_ROOM_MODS': '0000000000001234:mirror'})
+        self.assertEqual(out['steps'][-1][0], IDLE)
 
 
 if __name__ == '__main__':
