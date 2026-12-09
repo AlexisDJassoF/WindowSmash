@@ -38,6 +38,9 @@ static volatile int pending, pending_lobby;
 static volatile uint32_t pending_host;
 static int failed_mods;
 static char failed[8][160];
+/* host-mod-profiles D11: the host's saved profile differs from what it plays with now (accepting overwrites it);
+ * that profile is the one netplay.ini's host_profile hosts with */
+static int overwrites, hosted_with;
 enum { AFTER_LOBBY, AFTER_FAILED, AFTER_READY };   /* what RM_AFTER shows */
 
 extern const char *rt_data_dir;
@@ -83,7 +86,7 @@ void mod_room_tidy(void) {
     char c[600];
     snprintf(c, sizeof c, "%s", cache);
     mod_unlock(&lock);
-    if (first) mod_cache_tidy(c, (long long)time(NULL), HOST_DAYS);
+    if (first) mod_cache_tidy(c, (long long)time(NULL));
 }
 
 void mod_room_joined(uint32_t h, int is_lobby) {
@@ -107,6 +110,7 @@ static void clear(void) {   /* (lock held) what the last host left */
     failed_mods = 0;
     note[0] = status_line[0] = 0;
     prepared = 0;
+    overwrites = hosted_with = 0;
 }
 
 static void begin_room(uint32_t h, int is_lobby, int live) {
@@ -163,7 +167,16 @@ static void prepare_thread(void *unused) {
         free(l);
     }
     if (h && r) mod_reconcile(&m, h, b, &o, r);
+    int saved = h && h->nmods > 0, differs = saved && r && r->news + r->changed + r->moved + r->removed > 0, with = 0;
+    if (differs) {   /* (the profile the rooms hosted here use: netplay.ini's) */
+        NetSettings s;
+        char spec[40];
+        net_settings_load(&s);
+        snprintf(spec, sizeof spec, "host:%016llx", (unsigned long long)m.host_id);
+        with = !strcmp(s.host_profile, spec);
+    }
     mod_lock(&lock);
+    overwrites = differs, hosted_with = with;
     index_ = h, rec = r, own = o;
     prepared = h && r ? 1 : -1;
     preparing = 0;
@@ -180,6 +193,18 @@ static void choose(void) {   /* (lock held) this start loads the host's mods (hl
     setenv("SSBU_ROOM_MODS", v, 1);
 #endif
     fprintf(stderr, "[mods] this start uses %s's room mods (%s)\n", man.host, mode == ROOM_OVERLAY ? "overlay: your own skins win" : "mirror");
+}
+
+static void touch_last(void) {   /* (lock held) the saved profile as it was, but when it was last joined */
+    if (!index_ || !index_->nmods) return;
+    index_->last = (long long)time(NULL);
+    if (!host_index_write(cache, index_)) fprintf(stderr, "[mods] cannot write %s's room index in %s\n", man.host, cache);
+}
+
+static void profile_updated(void) {   /* (lock held) room_mods = always: the note says the saved profile changed */
+    if (!overwrites) return;
+    size_t l = strlen(note);
+    snprintf(note + l, sizeof note - l, "%s%s's profile updated", l ? " - " : "", man.host);
 }
 
 static void write_index(void) {   /* (lock held) */
@@ -222,6 +247,7 @@ static void fetch_done(int cancelled) {
         mod_reconcile(&man, index_, blobs, &own, rec);   /* (what is still missing) */
         return;
     }
+    if (prefs.room_mods == ROOM_MODS_ALWAYS) profile_updated();
     if (in_game) { after_kind = AFTER_LOBBY; stage = RM_AFTER; sel = 0; return; }
     if (failed_mods) { after_kind = AFTER_FAILED; stage = RM_AFTER; sel = 0; return; }
     choose();
@@ -259,16 +285,18 @@ void mod_room_tick(void) {
             if (in_game && loaded_already() && !rec->news && !rec->changed && !rec->files && !rec->moved && !rec->removed) {
                 stage = RM_IDLE;   /* (this start already loaded this host's mods in this mode) */
             } else if (prefs.room_mods == ROOM_MODS_ALWAYS && (rec->files || rec->news || rec->changed)) start_fetch();
-            else if (!rec->dialog) {   /* (as last time, moved or dropped: applied by itself) */
+            else if (!rec->dialog && (!overwrites || prefs.room_mods == ROOM_MODS_ALWAYS)) {   /* (as last time: applied by itself - a change to the saved profile asks first) */
                 write_index();
                 char moved[64] = "";
                 if (rec->moved) snprintf(moved, sizeof moved, ", %d moved", rec->moved);
                 snprintf(note, sizeof note, "%s's room: %d mod%s as last time%s", man.host, rec->same + rec->moved, rec->same + rec->moved == 1 ? "" : "s", moved);
+                if (prefs.room_mods == ROOM_MODS_ALWAYS) profile_updated();
                 if (!in_game) { choose(); stage = RM_READY; }
                 else if (loaded_already() || !(rec->same + rec->moved)) stage = RM_IDLE;
                 else { after_kind = AFTER_READY; stage = RM_AFTER; sel = 0; }
             } else if (prefs.room_mods == ROOM_MODS_ALWAYS && !rec->files) {   /* (only warnings: nothing to agree to) */
                 write_index();
+                profile_updated();
                 if (!in_game) { choose(); stage = RM_READY; }
                 else if (loaded_already()) stage = RM_IDLE;
                 else { after_kind = AFTER_READY; stage = RM_AFTER; sel = 0; }
@@ -290,8 +318,9 @@ static int buttons(void) {   /* (lock held) */
     return 0;
 }
 
-static int decline(void) {   /* Play without them (lock held) */
+static int decline(void) {   /* Play without them (lock held): the saved profile as it was */
     stage = in_game ? RM_IDLE : RM_READY;
+    touch_last();
     fprintf(stderr, "[mods] %s's room mods: not used (Play without them)\n", have_man ? man.host : "?");
     return RM_EV_PLAY;
 }
@@ -305,7 +334,7 @@ static int press(int b) {   /* (lock held) */
             return in_game ? RM_EV_PLAY : RM_EV_NONE;   /* (in-game: download behind the game) */
         }
         if (b == 1) return decline();
-        if (b == 2) { stage = RM_IDLE; return RM_EV_MENU; }
+        if (b == 2) { stage = RM_IDLE; touch_last(); return RM_EV_MENU; }
     }
     if (stage == RM_AFTER) {
         if (after_kind == AFTER_FAILED) {
@@ -441,6 +470,7 @@ void mod_room_view(RoomView *v) {
             line(v, '!', "The room uses %d mod%s that change%s how the game plays and that you cannot get: the match may desync", rec->gameplay_missing,
                  rec->gameplay_missing == 1 ? "" : "s", rec->gameplay_missing == 1 ? "s" : "");
         if (rec->own) line(v, 'i', "%d file%s copied from your own mods", rec->own, rec->own == 1 ? "" : "s");
+        if (overwrites) line(v, '!', "Accepting overwrites your saved profile %s%s", host_name, hosted_with ? " (the profile you host with)" : "");
         if (rec->files > rec->own) {
             if (rec->origin) line(v, 'i', "Some come from where they are published: that site sees your IP address. The rest from the host");
             else if (!reachable && lobby) line(v, '!', "No direct connection with the host: these cannot be downloaded");

@@ -353,6 +353,27 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(tidy, 1)   # (the old hash's folder)
         self.assertNotIn('Garfield', (self.dir / 'cache/mods/verdicts.txt').read_text())
 
+    # ---- profiles (host-mod-profiles D3): one cache beside mods/ for every mods folder --------------
+    def test_profiles_share_mods_caches(self):
+        d = self.dir
+        out = self.run_exe('--cache', self.mods, d / 'mods_profiles' / 'Torneo', d / 'mods_join' / 'Alexis', d / 'elsewhere' / 'root')
+        self.assertEqual(out.split(), [f'cache={d}/cache/mods', f'cache={d}/cache/mods', f'cache={d}/cache/mods', f'cache={d}/elsewhere/cache/mods'])
+        self.garfield()
+        self.decide('Garfield', 'fix')
+        copy = d / 'mods_profiles' / 'Torneo'
+        for p in (self.mods / 'Garfield').rglob('*'):   # (as a profile is made: hard links)
+            if p.is_file():
+                q = copy / p.relative_to(self.mods)
+                q.parent.mkdir(parents=True, exist_ok=True)
+                os.link(p, q)
+        same = self.run_exe('--hash', self.mods, 'Garfield'), self.run_exe('--hash', copy, 'Garfield')
+        self.assertEqual(same[0], same[1])   # (the same content: the same verdict, the same color plan)
+        out = self.run_exe('--load', copy, self.game)
+        self.assertNotIn('pending=', out)   # (the verdict made in mods/ holds in the profile)
+        self.assertIn(f'load={VOICE}/vc_lucina_c04.nus3bank|Garfield|normalized', out)
+        self.assertFalse((d / 'mods_profiles' / 'cache').exists())
+        self.assertFalse((copy / 'cache').exists())
+
     def test_disabling_keeps_the_choice(self):
         self.garfield()
         self.decide('Garfield', 'fix')

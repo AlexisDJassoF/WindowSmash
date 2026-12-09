@@ -7,7 +7,9 @@
  *   mod_normalize_test --id <hash hex> <path>        the candidate ID of the mod's bank at path
  *   mod_normalize_test --decide <mods> <game> <key> <fix|keep|none>   the player's choice for the mod ("ok")
  *   mod_normalize_test --load <mods> <game>          what loads: "load=<path>|<mod>|<source>|<bank ID>" (source:
- *                                                     mods or normalized), then "pending=<key>" each, "tidy=<folders gone>" */
+ *                                                     mods or normalized), then "pending=<key>" each, "tidy=<folders gone>"
+ *   mod_normalize_test --cache <root>...             each root's "cache=<mod_normalize_cache>"
+ *   mod_normalize_test --hash <root> <key>           "hash=<mod_content_hash hex>" of the mod there */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +76,21 @@ int main(int argc, char **argv) {
         char err[256];
         if (i < 0 || !mod_normalize_decide(&l.mods[i], l.root, v, err, sizeof err)) { printf("err=%s\n", i < 0 ? "no such mod" : err); return 0; }
         puts("ok");
+        return 0;
+    }
+    if (argc > 2 && !strcmp(argv[1], "--cache")) {
+        for (int i = 2; i < argc; i++) {
+            char c[2048];
+            mod_normalize_cache(argv[i], c, sizeof c);
+            printf("cache=%s\n", c);
+        }
+        return 0;
+    }
+    if (argc > 3 && !strcmp(argv[1], "--hash")) {
+        static ModList l;
+        mod_scan(&l, argv[2]);
+        int i = mod_find(&l, argv[3]);
+        printf("hash=%016llx\n", i < 0 ? 0ull : (unsigned long long)mod_content_hash(&l.mods[i], l.root));
         return 0;
     }
     if (argc > 3 && !strcmp(argv[1], "--load")) {

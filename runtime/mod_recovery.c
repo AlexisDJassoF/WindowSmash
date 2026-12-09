@@ -63,6 +63,7 @@ int mod_recovery_read(const char *dir, Recovery *r) {
         else if (!strcmp(k, "running")) r->was_running = atoi(v);
         else if (!strcmp(k, "print")) snprintf(r->print, sizeof r->print, "%s", v);
         else if (!strcmp(k, "fails")) fails = atoi(v);
+        else if (!strcmp(k, "root")) snprintf(r->root, sizeof r->root, "%s", v);
         else if (!strcmp(k, "new") && r->nnews < REC_NEWS) snprintf(r->news[r->nnews++], sizeof r->news[0], "%s", v);
         else if (!strcmp(k, "read")) {   /* (the last one wins: the file read last) */
             const char *tab = strchr(v, '\t');
@@ -180,6 +181,9 @@ static void write_session(const char *state, const char *kind, int with_reads) {
 
 static int cmp_mod(const void *a, const void *b) { return strcmp(((const RecoveryMod *)a)->key, ((const RecoveryMod *)b)->key); }
 
+static char rec_root[512];   /* (mod_recovery_set_root's: kept over mod_recovery_begin's reset) */
+void mod_recovery_set_root(const char *root) { snprintf(rec_root, sizeof rec_root, "%s", root ? root : ""); }
+
 int mod_recovery_begin(const char *dir, const RecoveryMod *mods, int n, const Recovery *prev) {
     memset(&S, 0, sizeof S);
     if (n <= 0) return 0;
@@ -216,6 +220,11 @@ int mod_recovery_begin(const char *dir, const RecoveryMod *mods, int n, const Re
     o = put(S.body, o, sizeof S.body, print);
     snprintf(num, sizeof num, "\nfails = %d\n", same ? prev->fails : 0);
     o = put(S.body, o, sizeof S.body, num);
+    if (rec_root[0]) {
+        o = put(S.body, o, sizeof S.body, "root = ");
+        o = put(S.body, o, sizeof S.body, rec_root);
+        o = put(S.body, o, sizeof S.body, "\n");
+    }
     for (int i = 0; i < S.nmods; i++) {
         hex64(S.mods[i].hash, hx);
         o = put(S.body, o, sizeof S.body, "mod = ");

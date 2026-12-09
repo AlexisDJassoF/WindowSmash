@@ -21,9 +21,10 @@
 enum { NET_MODE_LAUNCHER, NET_MODE_HOST, NET_MODE_JOIN, NET_MODES };
 #define NET_PAGE 4            /* rooms listed at a time on Join's page */
 /* Join's list: NROW_LAN its heading, NROW_LIST.. a room each (choices[page * NET_PAGE + k]), NROW_PAGER Refresh and the pages */
-enum { NROW_MODE, NROW_NAME, NROW_ROOM, NROW_PORT, NROW_HOST, NROW_LAN, NROW_LIST, NROW_LIST_END = NROW_LIST + NET_PAGE - 1, NROW_PAGER,
+enum { NROW_MODE, NROW_NAME, NROW_ROOM, NROW_PROFILE, NROW_PROFILE_INFO, NROW_PORT, NROW_HOST, NROW_LAN, NROW_LIST, NROW_LIST_END = NROW_LIST + NET_PAGE - 1, NROW_PAGER,
        NROW_ADDRS, NROW_ROUTER, NROW_SIZE_ON, NROW_SIZE, NROW_RATE_ON, NROW_RATE, NROW_TIP, NROW_MODS, NROW_PLAY, NROWS };
-/* (NROW_MODS: the mods that can desync, when there are. Host: NROW_SIZE_ON / NROW_RATE_ON switch the room's mods'
+/* (NROW_PROFILE: Host's Room mods - the profile hosted with (host-mod-profiles), NROW_PROFILE_INFO its line under it.
+ * NROW_MODS: the mods that can desync, when there are. Host: NROW_SIZE_ON / NROW_RATE_ON switch the room's mods'
  * limits - the total size announced, the speed they are given at - and NROW_SIZE / NROW_RATE take the number,
  * typed or stepped with < >, only while the limit is on) */
 enum { NET_EV_NONE, NET_EV_PLAY, NET_EV_REFRESH };   /* what net_menu_event says happened (REFRESH: look for rooms again) */
@@ -45,6 +46,12 @@ enum { ROOM_MODE_MIRROR, ROOM_MODE_OVERLAY };                /* room_mods_mode: 
 #define ROOM_RATE_DEFAULT (4L << 20)                         /* room_mods_rate: bytes a second the host serves at most */
 #define ROOM_SIZE_DEFAULT 4                                  /* room_mods_size: gigabytes the host announces in all, at most */
 #define ROOM_SIZE_MAX 9999
+#define NET_PROFILES 66                                      /* the Room mods row's choices: mod_profile.h's PROFILES_MAX, and No mods */
+#define NET_PROFILE_SPEC 160
+
+/* A choice of the Room mods row, the caller's (mod_profiles, then No mods): its name, netplay.ini's host_profile
+ * for it, and once summed (summed set) the line under it (mod_profile_summary) and its warning ("" none) */
+typedef struct NetProfile { char name[96], spec[NET_PROFILE_SPEC], sub[96], warn[96]; int summed; } NetProfile;
 
 typedef struct NetSettings {
     int mode;
@@ -59,6 +66,7 @@ typedef struct NetSettings {
     int rate_limit;                 /* room_mods_rate_limit = on | off (0: given as fast as the network goes) */
     int size_limit;                 /* room_mods_limit = on | off (0: every shared mod announced, whatever its size) */
     long room_mods_size;            /* room_mods_size: gigabytes */
+    char host_profile[NET_PROFILE_SPEC];   /* host_profile = own | none | profile:<name> | host:<16 hex>: the mods hosted with */
 } NetSettings;
 
 typedef struct NetMenu {
@@ -79,6 +87,8 @@ typedef struct NetMenu {
     char tip_kind;                    /* how the Tip is drawn: '\5' a note, '\3' a warning, '\4' good news */
     char mods_warn[200];              /* the enabled mods that change more than looks (mod_gameplay_warning), "" none */
     char size_text[6], rate_text[10]; /* NROW_SIZE's and NROW_RATE's text as typed (s takes it when it is a number) */
+    NetProfile profs[NET_PROFILES];   /* the Room mods row's choices (net_menu_set_profiles), the one chosen */
+    int nprofs, prof;
 } NetMenu;
 
 /* ---- the model ---- */
@@ -98,6 +108,9 @@ int net_menu_pages(const NetMenu *m);   /* Join's list: how many pages of rooms 
 int net_menu_room_joinable(const NetMenu *m, int row);   /* a room row whose Join starts the game (found, not full) */
 /* The rooms found on the LAN now (the Host row's choices first, then the recent ones) */
 void net_menu_set_found(NetMenu *m, const NetChoice *found, int n);
+/* The Room mods row's choices (none: no row): the one s.host_profile names chosen - not among them, the first (My
+ * mods) and s.host_profile (and initial's) "own", said in the log */
+void net_menu_set_profiles(NetMenu *m, const NetProfile *v, int n);
 int net_menu_is_self(const NetMenu *m, const char *addr);   /* this PC (its addresses, the loopback) */
 const char *net_menu_last(const NetMenu *m);                /* the last room joined (not this PC), NULL if none */
 /* Join, the address not typed or picked: the last room joined while it answers (watch: the address's

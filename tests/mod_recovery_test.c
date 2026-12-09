@@ -3,6 +3,7 @@
  * steps, in order:  read                     the last session (prints "failed=<kind> running=<0|1> suspect=<mod>
  *                                            path=<path> new=<a,b> fails=<n> no_mods=<0|1>")
  *                   chosen                   a choice made in the menu (the two-failures rule off)
+ *                   root <folder>            the folder the next begin's mods are of (mod_recovery_set_root)
  *                   begin <mod>:<hash>,...   the session's mods (prints "begin=<1: without mods>")
  *                   file <mod> <path>        the game read that mod file
  *                   running | end            20 s of frames | a normal close
@@ -30,6 +31,7 @@ int main(int argc, char **argv) {
             for (int k = 0; k < r.nnews; k++) printf("%s%s", k ? "," : "", r.news[k]);
             printf(" fails=%d no_mods=%d suspect_new=%d\n", r.fails, r.no_mods, r.suspect_new);
         } else if (!strcmp(s, "chosen")) r.no_mods = 0;
+        else if (!strcmp(s, "root") && i + 1 < argc) mod_recovery_set_root(argv[++i]);
         else if (!strcmp(s, "begin") && i + 1 < argc) {
             static RecoveryMod mods[64];
             int n = 0;

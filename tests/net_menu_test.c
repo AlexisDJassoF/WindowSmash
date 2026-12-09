@@ -6,7 +6,8 @@
  *                            j<0-3> (Join chooses, the address answering NET_WATCH_*),
  *                            p<0-4> (what the network looks like: NET_UPNP_*, LAN 192.168.1.5, VPN from TEST_VPN),
  *                            S (the launcher's variables kept aside), W (remembered and saved), A (applied),
- *                            I (net_host_id: made and saved if netplay.ini has none).
+ *                            I (net_host_id: made and saved if netplay.ini has none),
+ *                            P (the Room mods row's choices: My mods, Cup, Olecci (host), No mods - as gpu_menu.c gives them).
  * netplay.ini: SSBU_NETPLAY_INI. Prints the page and the SSBU_NET_* variables, '|' between them. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,6 +73,13 @@ int main(int argc, char **argv) {
         }
         case 'A': net_settings_apply(&m.s); break;
         case 'I': printf("id=%016llx|", net_host_id()); break;
+        case 'P': {
+            static const NetProfile v[] = {{"My mods", "own", "2 mods, 3 MB", "", 1}, {"Cup", "profile:Cup", "1 mod, 1 MB, 1 affects gameplay", "", 1},
+                                           {"Olecci (host)", "host:00000000000000a1", "5 mods, 40 MB", "41 days since you joined - deleting frees 12 MB", 1},
+                                           {"No mods", "none", "Nothing announced or loaded", "", 1}};
+            net_menu_set_profiles(&m, v, 4);
+            break;
+        }
         }
     }
     char v[NROWS][200];
@@ -84,6 +92,10 @@ int main(int argc, char **argv) {
     for (char *c = room0; *c; c++) if (*c == '|') *c = '/';   /* (the parts of its line: '/' here, '|' being the output's) */
     printf("page=%d|pages=%d|refreshes=%d|room0=%s|", m.page + 1, net_menu_pages(&m), refreshes, room0);
     printf("mods=%s|", net_menu_visible(&m, NROW_MODS) ? v[NROW_MODS] + (v[NROW_MODS][0] == 3) : "(hidden)");
+    char info[200];
+    net_menu_value(&m, NROW_PROFILE_INFO, info, sizeof info);
+    printf("profile=%s|profile_info=%s|profile_warn=%d|host_profile=%s|", net_menu_visible(&m, NROW_PROFILE) ? v[NROW_PROFILE] : "(hidden)",
+           net_menu_visible(&m, NROW_PROFILE_INFO) ? info + 1 : "(hidden)", info[0] == 3, m.s.host_profile);
     printf("size_on=%s|size=%s|rate_on=%s|rate=%s|size_limit=%d|room_mods_size=%ld|rate_limit=%d|size_sel=%d|rate_sel=%d|",
            net_menu_visible(&m, NROW_SIZE_ON) ? v[NROW_SIZE_ON] : "(hidden)", net_menu_visible(&m, NROW_SIZE) ? v[NROW_SIZE] : "(hidden)",
            net_menu_visible(&m, NROW_RATE_ON) ? v[NROW_RATE_ON] : "(hidden)", net_menu_visible(&m, NROW_RATE) ? v[NROW_RATE] : "(hidden)",

@@ -29,7 +29,7 @@ typedef struct RoomPrefs {
     char hash_cache[512];      /* the player's own files' hashes (cache/mods/hashes.txt) */
 } RoomPrefs;
 void mod_room_setup(const RoomPrefs *p);
-/* The start's tidying of mods/.netplay (once a process): hosts not joined for 30 days forgotten */
+/* The start's tidying of mods_join/ (once a process): downloads cut short, files no host uses (hosts are kept) */
 void mod_room_tidy(void);
 
 /* A private room, from the start-up menu: ask the host now (the room's broadcast address) */

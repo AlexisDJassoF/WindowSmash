@@ -30,7 +30,7 @@ class ModMenuTests(unittest.TestCase):
                  '-I', str(DXVK_INCLUDE / 'windows'), '-I', str(DXVK_INCLUDE / 'directx')]
         r = subprocess.run([CC, *flags, '-pthread', str(ROOT / 'tests/mod_menu_test.c'), str(ROOT / 'runtime/mod_menu.c'),
                             str(ROOT / 'runtime/mod_scan.c'), str(ROOT / 'runtime/mod_normalize.c'), str(ROOT / 'runtime/mod_roster.c'), str(ROOT / 'runtime/mod_recovery.c'),
-                            *[str(ROOT / 'runtime' / f) for f in ('mod_cache.c', 'mod_fetch.c', 'mod_sync.c', 'mod_zip.c', 'mod_manifest.c', 'mod_sha256.c')],
+                            *[str(ROOT / 'runtime' / f) for f in ('mod_cache.c', 'mod_fetch.c', 'mod_sync.c', 'mod_zip.c', 'mod_manifest.c', 'mod_sha256.c', 'mod_profile.c')],
                             '-lm', '-o', str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
             raise AssertionError(f'compiling the test failed:\n{r.stdout}{r.stderr}')
@@ -64,11 +64,13 @@ class ModMenuTests(unittest.TestCase):
             base['TEST_GAME_DIR'] = str(self.game_dir)
         r = subprocess.run([str(self.exe), str(self.mods), script], capture_output=True, text=True, env={**base, **env}, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        out = {'mods': [], 'rows': [], 'sums': {}, 'overlaps': {}}
+        out = {'mods': [], 'rows': [], 'sums': {}, 'overlaps': {}, 'profiles': []}
         for line in r.stdout.splitlines():
             k, _, v = line.partition('=')
             if k == 'mod':
                 out['mods'].append(v)
+            elif k == 'profile':
+                out['profiles'].append(v)
             elif k == 'overlap':
                 key, mask, other, shown = v.split(':', 3)
                 out['overlaps'][key] = (int(mask, 16), other, int(shown))
@@ -578,28 +580,143 @@ class ModMenuTests(unittest.TestCase):
         self.assertFalse(out['mods'][0].endswith(':noshare'))
         self.assertIn("LT=Don't share", out['rows'][-2])
 
-    def test_room_hosts_listed_and_deleted(self):
-        self.skin('Frieren')
-        host = self.mods.parent / 'mods_join' / '.hosts' / '00000000000000a1'
-        host.mkdir(parents=True)
+    def host(self, name='Alexis', host_id=0xa1, days=3):
+        """A host kept as mod_cache.c keeps it (its index, its view mods_join/<name>/ with .host_id): a Pikachu skin"""
         import time as _t
-        (host / 'host.toml').write_text(f'host_id = "00000000000000a1"\nname = "Alexis"\nlast = {int(_t.time()) - 3 * 86400}\n'
-                                        '\n[[mod]]\nid = "1"\nname = "Pikachu Ice"\nfighter = "pikachu"\nactive = true\n'
-                                        f'file = "{"ab" * 32} 10 fighter/pikachu/model/body/c04/model.numdlb"\n')
-        out = self.other()   # (the host's card: on the Other page)
-        self.assertEqual(len(out['mods']), 1)   # (mods/.netplay is not a mod)
-        self.assertEqual(out['sel'], '(host)')
-        self.assertIn("Alexis's room mods", out['rows'][1])   # (under the note: no mods of its own)
-        self.assertIn('last joined 3 days ago', out['rows'][1])
-        self.assertIn('X=Delete', out['rows'][-2])
-        out = self.other('x')
-        self.assertIn("Delete the mods kept from Alexis's room?", out['question'])
-        out = self.other('xb')   # (Cancel: kept)
-        self.assertTrue(host.exists())
-        out = self.other('xra')   # (Delete)
-        self.assertFalse(host.exists())
-        self.assertIn("Alexis's room mods deleted", out['note'])
+        join = self.mods.parent / 'mods_join'
+        idx = join / '.hosts' / f'{host_id:016x}'
+        idx.mkdir(parents=True)
+        (idx / 'host.toml').write_text(f'host_id = "{host_id:016x}"\nname = "{name}"\nlast = {int(_t.time()) - days * 86400}\n'
+                                       '\n[[mod]]\nid = "1"\nname = "Pikachu Ice"\nfighter = "pikachu"\nactive = true\n'
+                                       f'file = "{"ab" * 32} 16 fighter/pikachu/model/body/c04/model.numdlb"\n')
+        view = join / name
+        f = view / 'Pikachu Ice' / 'fighter/pikachu/model/body/c04/model.numdlb'
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b'x' * 16)
+        (view / '.host_id').write_text(f'{host_id:016x}\n')
+        return view
 
+    # ---- the profile bar (host-mod-profiles) ----
+
+    def test_bar_over_the_grid(self):
+        self.skin('Frieren')
+        out = self.run_menu()
+        self.assertEqual(out['profiles'], ['*My mods:O'])
+        self.assertEqual(len(out['rows']), 3)   # (the bar, the grid, the button)
+        self.assertTrue(out['rows'][0].startswith(': \\26O H0 | My mods | Your mods folder | 1/1 | 1 mod, '), out['rows'][0])
+        self.assertTrue(out['rows'][0].endswith(' | New|Duplicate'), out['rows'][0])
+        self.assertEqual(out['selrow'], '1')
+        out = self.run_menu('C12;rru')   # (up from the first row: the bar)
+        self.assertEqual((out['sel'], out['selrow']), ('(bar)', '0'))
+        self.assertIn('\\26O H1 |', out['rows'][0])
+        self.assertTrue(out['rows'][1].startswith(': \\232\t1\t'.replace('\t', ' | ')), out['rows'][1])   # (the grid: its tile not lit)
+        out = self.run_menu('C12;rrud')   # (down: the grid, where it was)
+        self.assertEqual((out['sel'], out['tile']), ('(grid)', '2:Link'))
+        self.assertEqual(self.run_menu('C12;uS0,1,2;')['sel'], '(grid)')   # (the stick down too)
+        self.assertEqual(self.run_menu('C12;k0,0;')['sel'], '(bar)')        # (a click on it)
+        out = self.run_menu('C12;ux')   # (My mods: never deleted)
+        self.assertEqual((out['dialog'], out['note']), ('0 0', '!My mods cannot be deleted'))
+        self.assertEqual(self.run_menu('C12;ub')['backs'], '1')
+
+    def test_duplicate_my_mods(self):
+        self.skin('Frieren')
+        out = self.run_menu('uara')   # (its actions: right to Duplicate)
+        prof = self.mods.parent / 'mods_profiles' / 'My mods (copy)'
+        self.assertTrue((prof / 'Frieren').is_dir())
+        self.assertEqual((out['profiles'], out['root']), (['My mods:O', '*My mods (copy):C'], str(prof)))
+        self.assertEqual(out['note'], 'My mods (copy) made - a copy of My mods')
+
+    def test_profile_new_edit_rename_delete(self):
+        self.skin('Frieren')
+        out = self.run_menu('ua')   # (its actions: My mods' New and Duplicate)
+        self.assertEqual(out['dialog'], '6 0')
+        self.assertTrue(out['question'].endswith(' | New|Duplicate|Cancel'), out['question'])
+        out = self.run_menu('uaa')
+        prof = self.mods.parent / 'mods_profiles' / 'Profile 1'
+        self.assertTrue((prof / 'Frieren').is_dir())
+        self.assertEqual(out['profiles'], ['My mods:O', '*Profile 1:C'])
+        self.assertEqual((out['root'], out['sel'], out['profiles_changed']), (str(prof), '(bar)', '1'))
+        self.assertEqual(out['note'], 'Profile 1 made - a copy of My mods')
+        self.assertIn('\\26C  1 | Profile 1 | Your profile | 2/2 |', out['rows'][0])
+        self.assertTrue(out['rows'][0].endswith(' | New|Duplicate|Rename|Delete'), out['rows'][0])
+        # (edited in the profile: mods/ as it was)
+        out = self.run_menu('p1;Tpalutena;a')
+        self.assertTrue((prof / '.Frieren').is_dir())
+        self.assertTrue((self.mods / 'Frieren').is_dir())
+        self.assertEqual(out['mods'][0].split(':')[1], 'D')
+        self.assertEqual(self.run_menu('Tpalutena;')['mods'][0].split(':')[1], 'E')   # (the menu opens on My mods)
+        # (rename: its name typed over the old one)
+        out = self.run_menu('p1;uB4;')
+        self.assertEqual(out['dialog'], '5 1')
+        self.assertIn('Name: Profile 1_', out['question'])
+        out = self.run_menu('p1;uB4;' + 'e' * 9 + 'cFriday cup;a', TEST_HOST_PROFILE='profile:Profile 1')
+        self.assertFalse(prof.exists())
+        self.assertTrue((prof.parent / 'Friday cup' / '.Frieren').is_dir())
+        self.assertEqual(out['profiles'], ['My mods:O', '*Friday cup:C'])
+        self.assertEqual(out['host_profile'], 'profile:Friday cup')   # (the rooms you host: still it)
+        self.assertEqual(out['note'], 'Profile 1 renamed to Friday cup')
+        out = self.run_menu('uaa' + 'p2;uB4;' + 'e' * 9 + 'cfriday CUP;a')   # (another one's name, case ignored: refused)
+        self.assertTrue((prof.parent / 'Profile 1').is_dir())
+        self.assertTrue(out['note'].startswith('!'), out['note'])
+        self.assertIn('exists', out['note'])
+        out = self.run_menu('p1;uB4;' + 'e' * 20 + 'a')   # (empty: refused)
+        self.assertTrue(out['note'].startswith('!'), out['note'])
+        self.assertEqual(self.run_menu('p1;uB4;cxyz;b')['profiles'][1], '*Friday cup:C')   # (B: as it was)
+        # (delete: Cancel chosen; the rooms you host back to My mods)
+        out = self.run_menu('p1;ux')
+        self.assertEqual(out['dialog'], '1 0')
+        self.assertIn('Delete the profile "Friday cup" and its files?', out['question'])
+        self.assertTrue((prof.parent / 'Friday cup').is_dir())
+        out = self.run_menu('p1;uxra', TEST_HOST_PROFILE='profile:Friday cup')
+        self.assertFalse((prof.parent / 'Friday cup').exists())
+        self.assertTrue((self.mods / 'Frieren').is_dir())
+        self.assertEqual((out['host_profile'], out['root']), ('own', str(self.mods)))
+        self.assertEqual(out['note'], 'Friday cup deleted - the rooms you host use My mods now')
+        self.assertEqual(out['profiles'], ['*My mods:O', 'Profile 1:C'])
+
+    def test_host_profile_read_only(self):
+        self.skin('Frieren')
+        view = self.host()
+        out = self.run_menu()
+        self.assertEqual(out['profiles'], ['*My mods:O', 'Alexis:H'])
+        self.assertNotIn('Pikachu', out['sums'])
+        out = self.run_menu('ur')   # (the bar to Alexis: the grid is of its mods)
+        self.assertEqual((out['root'], out['sel']), (str(view), '(bar)'))
+        self.assertEqual(out['sums']['Pikachu'][:2], (1, 0))
+        self.assertNotIn('Palutena', out['sums'])
+        self.assertIn('\\26HL 1 | Alexis | Host\'s mods - read only | 2/2 | 1 mod, ', out['rows'][0])
+        self.assertIn('last joined 3 days ago', out['rows'][0])
+        self.assertTrue(out['rows'][0].endswith(' | New|Duplicate|Delete'), out['rows'][0])
+        out = self.run_menu('urTpikachu;')   # (its mods seen, no actions)
+        self.assertEqual(out['sel'], 'Pikachu Ice')
+        self.assertIn('Duplicate this profile to edit it', out['rows'][-2])
+        self.assertEqual(self.run_menu('urK86;')['sel'], '(button)')   # (Other: no hosts any more)
+        for keys in ('a', 'x', 'z', 'h', 'P2;'):
+            out = self.run_menu('urTpikachu;' + keys)
+            self.assertEqual(out['note'], '!Duplicate this profile to edit it', keys)
+            self.assertEqual((out['dialog'], out['moving']), ('0 0', '0 0'), keys)
+            self.assertEqual(out['mods'], ['Pikachu Ice:E:pikachu:c04:0:0:Pikachu Ice'], keys)
+        self.assertEqual(sorted(p.name for p in view.iterdir()), ['.host_id', 'Pikachu Ice'])
+        # (duplicated: a profile of its own, changed there)
+        out = self.run_menu('urB3;Tpikachu;a')
+        copy = self.mods.parent / 'mods_profiles' / 'Alexis (copy)'
+        self.assertTrue((copy / '.Pikachu Ice').is_dir())
+        self.assertFalse((copy / '.host_id').exists())
+        self.assertTrue((view / 'Pikachu Ice').is_dir())
+        self.assertEqual(out['profiles'], ['My mods:O', '*Alexis (copy):C', 'Alexis:H'])
+        # (deleted: the host and its view)
+        out = self.run_menu('p2;ux')
+        self.assertIn("Delete the mods kept from Alexis's room?", out['question'])
+        out = self.run_menu('p2;uxra', TEST_HOST_PROFILE='host:00000000000000a1')
+        self.assertFalse(view.exists())
+        self.assertEqual(out['host_profile'], 'own')
+        self.assertEqual(out['profiles'], ['*My mods:O', 'Alexis (copy):C'])
+
+    def test_old_host_warned(self):
+        self.host(days=45)
+        out = self.run_menu('ur')
+        self.assertIn('45 days since you joined - deleting frees ', out['rows'][0])
+        self.assertIn('last joined 45 days ago', out['rows'][0])
 
     # ---- the grid of fighters (mod-roster-grid) ----
 
@@ -640,7 +757,7 @@ class ModMenuTests(unittest.TestCase):
         self.assertEqual(sums['Pokemon Trainer'][:3], (2, 0, '-'))
         self.assertEqual(sums['Other'][:3], (1, 0, '-'))
         self.assertNotIn('Luigi', sums)
-        row = self.run_menu()['rows'][0]
+        row = self.run_menu()['rows'][1]
         self.assertIn('Ao2,fox,Fox', row)
         self.assertIn('A!1,mario,Mario', row)
         self.assertIn('D 0,link,Link', row)
@@ -654,7 +771,7 @@ class ModMenuTests(unittest.TestCase):
         out = self.run_menu()
         self.assertEqual((out['level'], out['tile'], out['sel']), ('0', '0:Mario', '(grid)'))
         self.assertEqual(self.cursor(out), (0.5, 0.5, 1))
-        self.assertEqual(len(out['rows']), 2)   # (the grid, the button)
+        self.assertEqual(len(out['rows']), 3)   # (the profile bar, the grid, the button)
         out = self.run_menu('Tpalutena;')
         self.assertEqual((out['level'], out['sel']), ('1', 'Frieren'))
         self.assertTrue(out['rows'][0].startswith(': \\24Palutena|...M....|0|palutena'), out['rows'][0])
@@ -713,7 +830,7 @@ class ModMenuTests(unittest.TestCase):
         self.assertEqual(self.cursor(out), (t + 1.5, 0.5, 1))
         out = self.run_menu('C12;H30;')
         self.assertEqual((out['tile'], self.cursor(out)[2]), ('30:Meta Knight', 0))
-        self.assertIn('Meta Knight | No mods', out['rows'][0])
+        self.assertIn('Meta Knight | No mods', out['rows'][1])
         out = self.run_menu('C12;H30;S1,0,1;')   # (the stick again: shown, from Meta Knight's centre)
         x, y, shown = self.cursor(out)
         self.assertEqual((shown, round(y, 3)), (1, 2.5))
@@ -737,25 +854,19 @@ class ModMenuTests(unittest.TestCase):
         out = self.run_menu('Tpalutena;')
         self.assertIn('Palutena|...W....|0', out['rows'][0])
         self.mod('Mario and Luigi', ['fighter/mario/model/body/c00/a', 'fighter/luigi/model/body/c00/a'])
-        host = self.mods.parent / 'mods_join' / '.hosts' / '00000000000000a1'
-        host.mkdir(parents=True)
-        (host / 'host.toml').write_text('host_id = "00000000000000a1"\nname = "Alexis"\nlast = 1\n'
-                                        '\n[[mod]]\nid = "1"\nname = "Pikachu Ice"\nfighter = "pikachu"\nactive = true\n'
-                                        f'file = "{"ab" * 32} 10 fighter/pikachu/model/body/c04/model.numdlb"\n')
+        self.host()   # (a host kept: a profile of the bar, not a card of Other)
         out = self.run_menu(f'K{86};')
         self.assertEqual(out['sel'], 'Mario and Luigi')
         self.assertTrue(out['rows'][0].startswith(': \\17'), out['rows'][0])   # (no colors' row)
-        self.assertIn("Alexis's room mods", out['rows'][1])
-        out = self.run_menu('K86;dx')
-        self.assertIn("Delete the mods kept from Alexis's room?", out['question'])
-        self.assertIn('Mario and Luigi', [m.split(':')[0] for m in out['mods']])
+        self.assertEqual(len(out['rows']), 3)   # (its card, the detail, the button)
+        self.assertNotIn('Alexis', ''.join(out['rows']))
         self.assertNotIn('Mario', self.run_menu()['sums'])
 
     def test_empty_grid(self):
         out = self.run_menu()
         self.assertEqual(out['sums'], {})
-        self.assertNotIn('A', [f[0] for f in out['rows'][0].split(' | ')[8:]])
-        self.assertEqual(out['rows'][1], 'Open Mods Folder: ')
+        self.assertNotIn('A', [f[0] for f in out['rows'][1].split(' | ')[8:]])
+        self.assertEqual(out['rows'][2], 'Open Mods Folder: ')
         self.assertEqual(self.run_menu('dddddddd')['sel'], '(button)')
 
     def test_pictures_keys(self):

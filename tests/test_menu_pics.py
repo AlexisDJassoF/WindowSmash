@@ -83,6 +83,12 @@ class MenuPicsTests(unittest.TestCase):
         self.assertIn('bad.png', log)   # ([mods] with why, once each)
         self.assertIn('bad.bntx', log)
 
+    def test_profile_bar_drawn(self):
+        # (its six fields after the kind: name, what, k/n, line, warning, buttons - the arrows and 2 buttons)
+        key = 'bar:O H1\tMy mods\tYour mods folder\t1/2\t3 mods\t\tNew|Duplicate'
+        got, _ = self.run_pics(key)
+        self.assertEqual(got['bar'], 'places=4')
+
 
 if __name__ == '__main__':
     unittest.main()

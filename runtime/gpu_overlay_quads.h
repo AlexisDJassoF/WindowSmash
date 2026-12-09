@@ -61,6 +61,9 @@ int overlay_menu_grid(float *rects, int n, int *cols);
  * as the last menu drew them: their places (x, y, w, h each), how many */
 int overlay_menu_actions(float r[32]);
 int overlay_menu_colors(float r[32]);
+/* The Mods page's profile bar as the last menu drew it: its left arrow, its right one, then its buttons (x, y, w, h
+ * each), how many (0: not drawn) */
+int overlay_menu_bar(float r[32]);
 
 /* A question over the next menus built (the Mods page's delete, the recovery's): its title, '\t', the
  * text, and optionally '\t' and its buttons' labels with '|' between them (none: Cancel and Delete; three

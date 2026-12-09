@@ -23,6 +23,7 @@
 #include "mod_cache.h"
 #include "mod_room.h"
 #include "mod_scan.h"
+#include "mod_profile.h"
 
 #define R_PATH_NOT_FOUND RESULT(2, 1)
 #define R_PATH_EXISTS RESULT(2, 2)
@@ -226,25 +227,43 @@ static BOOL CALLBACK mods_init(PINIT_ONCE o, PVOID p, PVOID *ctx) {
     mods.io = (ModArcIO){NULL, mods_io_arc, mods_io_mod};
     ModList *l = calloc(1, sizeof *l);
     if (!l) return TRUE;
-    char root[1024], cache[1024];
+    char root[1024], own[1024], cache[1024];
     mod_body_hook = mod_arc_game_body;          /* (a move to a color of another body: undone for this load) */
     mod_game_file_hook = mod_arc_game_file;     /* (a moved mod's param entries of its colors: taken along) */
-    mod_scan(l, mod_root(root, sizeof root));
+    mod_root(own, sizeof own);
+    snprintf(root, sizeof root, "%s", own);
+    /* hosting with a profile (host-mod-profiles: gpu_menu.c's, at Play): its folder, or no mods */
+    const char *profile = getenv("SSBU_HOST_PROFILE");
+    int no_mods = profile && !strcmp(profile, "none");
+    if (profile && *profile && !no_mods) {
+        DWORD a = GetFileAttributesA(profile);
+        if (a != INVALID_FILE_ATTRIBUTES && a & FILE_ATTRIBUTE_DIRECTORY) snprintf(root, sizeof root, "%s", profile);
+        else fprintf(stderr, "[mods] host profile %s not found; hosting with your own mods\n", profile);
+    }
+    if (no_mods) fprintf(stderr, "[mods] hosting with no mods (the Network page's Room mods)\n");
+    else if (strcmp(root, own)) fprintf(stderr, "[mods] hosting with the profile %s\n", root);
+    mod_scan(l, root);
     {   /* the normalizer (mod_normalize.h): what is not any mod's gone; a mod with corrections nobody chose loads as it is */
         static int pending[MOD_MAX];
         int np = mod_normalize_pending(l, pending, MOD_MAX);
-        for (int i = 0; i < np; i++)
+        for (int i = 0; i < np && !no_mods; i++)
             fprintf(stderr, "[mods] %s: the normalizer has something to say (Mods page); loaded as it is\n", l->mods[pending[i]].key);
+#ifdef _WIN32
         mod_normalize_tidy(l);
         mod_colors_tidy(l);   /* (the plans of mods no longer there: mod-self-contained-colors) */
+#else
+        mod_profiles_tidy_caches(own);   /* (the verdicts and color plans of no profile's mods gone: every profile's kept) */
+#endif
     }
-    mod_room_tidy();   /* (mods/.netplay: old hosts forgotten, unfinished downloads gone) */
+    mod_room_tidy();   /* (mods_join/: unfinished downloads gone, blobs no host uses) */
+    mod_profiles_tidy(own);   /* (mods_profiles/: a copy cut short gone) */
     uint64_t room_host;
     int room_mode, n;
     HostIndex *room = NULL;
-    if (mod_room_chosen(&room_host, &room_mode) && (room = malloc(sizeof *room))) {   /* a room's mods agreed to (mod_room.h) */
+    if (no_mods) n = 0;
+    else if (!profile && mod_room_chosen(&room_host, &room_mode) && (room = malloc(sizeof *room))) {   /* a room's mods agreed to (mod_room.h) */
         char netplay[1100], blobs[1200];
-        mod_cache_dir(root, netplay, sizeof netplay);
+        mod_cache_dir(own, netplay, sizeof netplay);
         mod_cache_blobs(netplay, blobs, sizeof blobs);
         if (host_index_read(netplay, room_host, room)) {
             n = mod_room_load_list(l, room, netplay, room_mode, &mods.files);
@@ -262,6 +281,7 @@ static BOOL CALLBACK mods_init(PINIT_ONCE o, PVOID p, PVOID *ctx) {
     mod_list_free(l);
     free(l);
     if (n <= 0) return TRUE;
+    mod_recovery_set_root(root);   /* (the recovery's question opens over this profile) */
     if (!mod_recovery_session(mods.files, n)) {   /* (the recovery's: twice failed with these mods, nothing chosen) */
         mod_load_free(mods.files, n);
         mods.files = NULL;

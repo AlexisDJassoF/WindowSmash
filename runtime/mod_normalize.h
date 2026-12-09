@@ -54,7 +54,7 @@ typedef struct ModReport {
 int mod_normalize_analyze(const ModInfo *m, const char *root, ModReport *out);
 void mod_report_free(ModReport *r);
 
-/* ---- what is kept: cache/mods next to mods/ (the mods folder's parent's cache/mods) ----------------
+/* ---- what is kept: cache/mods next to mods/ (mod_data_root's cache/mods: a profile's the same) -----
  *   normalized/<hash>-v<NORMALIZE_VERSION>/report.txt     a mod's report ("<kind>\t<rule>\t<fix>\t<path>\t<served>\t<text>")
  *   normalized/<hash>-v<NORMALIZE_VERSION>/manifest.txt   its corrections, once Fix was chosen ("<fix>\t<rule>\t<path>\t<served>")
  *   normalized/<hash>-v<NORMALIZE_VERSION>/<served path>  the files it adds (a copy of the game's bank)
@@ -79,9 +79,12 @@ int mod_plan_get(const ModInfo *m, const char *root, uint64_t hash, ModReport *p
 /* A room's plan (openspec room-mod-normalization): the corrections a host plays mod m with, as the
  * manifest carries them - a line each, "<fix> <rule> <path> <served>" (served "-" for none), only for
  * paths it loads (its colors left out are not). Its length, 0 none (not fixed, nothing to correct).
- * Who joins writes it as <mod's view>/.normalize: mod_plan_get then uses it in place of a verdict. */
+ * Who joins writes it as <mod's view>/.normalize: mod_plan_get then uses it in place of a verdict, and so
+ * does this - a room's mod hosted again (a host's profile, a copy of it) carries its host's plan on. */
 int mod_plan_text(const ModInfo *m, const char *root, char *out, size_t n);
 #define NORMALIZE_PLAN_FILE ".normalize"
+/* Whether mod m (in root) has its host's plan in its folder: a room's mod, its corrections the host's (never asked) */
+int mod_room_plan_has(const ModInfo *m, const char *root);
 /* One line of a plan, read and checked as far as the normalizer knows (fix and rule known, a served
  * path when the fix needs one): 1 */
 int mod_plan_line(const char *line, int *fix, int *rule, char *path, size_t pn, char *served, size_t sn);
@@ -91,6 +94,8 @@ int mod_plan_line(const char *line, int *fix, int *rule, char *path, size_t pn, 
 int mod_normalize_pending(const ModList *l, int *idx, int max);
 /* normalized/ folders and verdicts.txt lines of no mod of l any more: gone. How many folders */
 int mod_normalize_tidy(const ModList *l);
+/* The same against the mods' content hashes given (every profile's: their caches are shared), root any of them */
+int mod_normalize_tidy_known(const char *root, const uint64_t *hashes, int n);
 
 /* The parts of the sound files the rules read; exposed for the tests and the loader */
 /* A .nus3audio's sounds (AUDIINDX), -1 not one or damaged (a sound past PACK) */

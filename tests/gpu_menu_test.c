@@ -32,6 +32,7 @@ void overlay_menu_dialog_rects(float r[16]) { memset(r, 0, 16 * sizeof *r); }
 int overlay_menu_grid(float *rects, int n, int *cols) { (void)rects; (void)n; *cols = 0; return 0; }
 int overlay_menu_actions(float r[32]) { (void)r; return 0; }
 int overlay_menu_colors(float r[32]) { (void)r; return 0; }
+int overlay_menu_bar(float r[32]) { (void)r; return 0; }
 void overlay_menu_pictures(int (*pic)(const char *, unsigned *, unsigned *, int *)) { (void)pic; }
 int menu_pic(const char *key, unsigned *w, unsigned *h, int *failed) { (void)key; *w = *h = 0; *failed = 1; return 0; }
 void menu_pics_stop(void) {}

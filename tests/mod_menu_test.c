@@ -7,7 +7,10 @@
  *                                          (SDL's stick through the dead zone), H<tile> (the mouse over it),
  *                                          K<tile> (a click on it), k<row>,<tag> (a click on a row), T<fighter> (its tile opened),
  *                                          A<k> (a click on the detail's k-th action), P<c> (a click on a page's color c),
- *                                          t<ms> (that much time passes: the colors row's transitions).
+ *                                          t<ms> (that much time passes: the colors row's transitions);
+ *                                          the profile bar (host-mod-profiles): B<k> (a click on it: 0 1 its arrows, 2.. its
+ *                                          buttons), p<k> (the k-th profile shown), c<text> (typed), e (Backspace).
+ *   TEST_HOST_PROFILE=<spec>              netplay.ini's host_profile, as the caller gives it.
  *   mod_menu_test --roster                 the tiles: "tile<N>=<name>:<internal names>:<portrait>", a line each.
  *   mod_menu_test --load <mods folder>     what the game would load: "load=<path as loaded>:<mod>", a line each.
  *   mod_menu_test --off <mods folder> <key> <color> <1|0>   that color of the mod left out or taken back
@@ -94,6 +97,7 @@ int main(int argc, char **argv) {
     }
     mod_scan(&l, argv[1]);
     mod_menu_init(&m, &l);
+    if (getenv("TEST_HOST_PROFILE")) snprintf(m.host_profile, sizeof m.host_profile, "%s", getenv("TEST_HOST_PROFILE"));
     int folder = 0, backs = 0, no_mods = 0;
     if (getenv("TEST_BODY_PARITY")) mod_body_hook = parity_body;   /* (Inkling's: the even colors one body, the odd ones another) */
     const char *rec_dir = getenv("TEST_RECOVERY_DIR");   /* (the recovery's question: its last session there) */
@@ -119,8 +123,14 @@ int main(int argc, char **argv) {
         case 'z': ev = MENU_MOVE; break;
         case 'h': ev = MENU_SHARE; break;
         case 'v': ev = MENU_REVIEW; break;
+        case 'e': ev = MENU_ERASE; break;
         case 'R': mod_menu_reload(&m); continue;
-        case 'C': case 'S': case 'W': case 'H': case 'K': case 'k': case 'T': case 'A': case 'P': case 't': {
+        case 'c': {   /* (text typed, up to ';') */
+            for (p++; *p && *p != ';'; p++) mod_menu_event(&m, MENU_CHAR, *p);
+            if (!*p) p--;
+            continue;
+        }
+        case 'C': case 'S': case 'W': case 'H': case 'K': case 'k': case 'T': case 'A': case 'P': case 't': case 'B': case 'p': {
             char cmd = *p, arg[64];
             const char *end = strchr(p + 1, ';');
             if (!end) end = p + strlen(p);
@@ -140,6 +150,8 @@ int main(int argc, char **argv) {
             else if (cmd == 'A') folder += mod_menu_click_action(&m, (int)v[0]) == MOD_EV_OPEN_FOLDER;
             else if (cmd == 'P') mod_menu_click_color(&m, (int)v[0]);
             else if (cmd == 't') mod_menu_tick(&m, (float)v[0] / 1000);
+            else if (cmd == 'B') folder += mod_menu_click_bar(&m, (int)v[0]) == MOD_EV_OPEN_FOLDER;
+            else if (cmd == 'p') mod_menu_set_profile(&m, (int)v[0]);
             else mod_menu_click_tile(&m, mod_roster_tile(arg));
             p = *end ? end : end - 1;
             continue;
@@ -155,12 +167,15 @@ int main(int argc, char **argv) {
     for (int t = 0; t < ROSTER_TILES; t++)
         if (m.sum[t].on || m.sum[t].off)
             printf("sum=%s:%d:%d:%c:%s\n", mod_roster_name(t), m.sum[t].on, m.sum[t].off, m.sum[t].mark ? m.sum[t].mark : '-', m.sum[t].why);
-    const char *sel = m.on_button ? "(button)" : mod_menu_grid(&m) ? "(grid)" : m.sel >= l.n ? "(host)" : m.sel >= 0 ? l.mods[m.sel].key : "(none)";
+    const char *sel = m.on_button ? "(button)" : m.on_bar && mod_menu_grid(&m) ? "(bar)" : mod_menu_grid(&m) ? "(grid)" : m.sel >= 0 ? l.mods[m.sel].key : "(none)";
     printf("sel=%s\n", sel);
     printf("acc=%d %s\n", m.sel_c, m.open >= 0 && m.open < l.n ? l.mods[m.open].key : "-");
     printf("selrow=%d\n", mod_menu_selected_row(&m));
     printf("dialog=%d %d\nmoving=%d %d\nslot=%d %d\n", m.dialog, m.dialog_sel, m.moving, m.delta, m.slot_at, m.slot_to);
     printf("note=%s\n", m.note);
+    printf("root=%s\nhost_profile=%s\nprofiles_changed=%d\n", l.root, m.host_profile, m.profiles_changed);
+    for (int k = 0; k < m.nprofs; k++)
+        printf("profile=%s%s:%c\n", k == m.prof ? "*" : "", m.profs[k].name, "OCHN"[m.profs[k].kind]);
     for (int i = 0; i < l.n; i++) {
         const ModInfo *x = &l.mods[i];
         char colors[64] = "";

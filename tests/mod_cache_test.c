@@ -110,7 +110,7 @@ int main(int argc, char **argv) {
         mod_load_free(files, n);
         return 0;
     }
-    if (!strcmp(cmd, "tidy") && argc >= 4) { mod_cache_tidy(cache, atoll(argv[3]), HOST_DAYS); return 0; }
+    if (!strcmp(cmd, "tidy") && argc >= 4) { mod_cache_tidy(cache, atoll(argv[3])); return 0; }
     if (!strcmp(cmd, "delete") && argc >= 4) { printf("deleted %d\n", mod_cache_delete_host(cache, strtoull(argv[3], NULL, 16))); return 0; }
     if (!strcmp(cmd, "hosts")) {
         HostSummary s[64];

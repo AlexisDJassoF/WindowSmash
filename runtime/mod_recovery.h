@@ -38,6 +38,7 @@ typedef struct Recovery {
     int fails;                    /* failed sessions in a row with those mods, it included */
     int no_mods;                  /* this start goes without mods: two failures in a row, nothing chosen */
     int safe;                     /* the safe mode asked (Shift, L+R): the menu with "without mods" chosen */
+    char root[512];               /* the mods folder the session loaded (a profile's: host-mod-profiles), "" not said */
 } Recovery;
 
 /* The mods of a session: each one's folder name and a hash of its files (paths, sizes, dates) */
@@ -50,6 +51,8 @@ int mod_recovery_read(const char *dir, Recovery *r);
  * prev: what mod_recovery_read found (NULL: nothing). 1 if this start must go without mods (prev failed
  * twice in a row with the same mods, prev->no_mods not cleared by a choice), and then nothing is written. */
 int mod_recovery_begin(const char *dir, const RecoveryMod *mods, int n, const Recovery *prev);
+/* The folder the next session's mods are of (mod_recovery_begin writes it: "root = "), "" none */
+void mod_recovery_set_root(const char *root);
 /* The session got going: "running", and last_good.txt its mods */
 void mod_recovery_running(const char *dir);
 /* The frames so far: presenting for s seconds, textures made. 1 the session is now running (it started),

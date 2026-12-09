@@ -259,6 +259,43 @@ class NetMenuTests(unittest.TestCase):
         self.ini.write_text('room_mods_rate = 1.5M\n')
         self.assertEqual(self.run_menu('')['room_mods_rate'], str(int(1.5 * (1 << 20))))
 
+    # ---- the Room mods row (host-mod-profiles) ----
+
+    def test_room_mods_row_only_when_hosting(self):
+        self.assertEqual(self.run_menu('P')['profile'], '(hidden)')       # (As launched)
+        self.assertEqual(self.run_menu('Pdrr')['profile'], '(hidden)')    # (Join: the host decides)
+        out = self.run_menu('Pdr')
+        self.assertEqual((out['profile'], out['profile_info'], out['profile_warn'], out['host_profile']),
+                         ('My mods', '2 mods, 3 MB', '0', 'own'))
+        rows = [self.run_menu('Pdr' + 'd' * i)['row'] for i in range(1, 5)]
+        self.assertEqual(rows, ['Your name', 'Room name', 'Room mods', 'UDP port'])   # (its line under it: not selectable)
+        self.assertEqual(self.run_menu('dr')['profile'], '(hidden)')     # (no list: no row)
+
+    def test_room_mods_row_cycles_and_is_saved(self):
+        out = self.run_menu('Pdrddd' + 'r')
+        self.assertEqual((out['profile'], out['profile_info'], out['host_profile']), ('Cup', '1 mod, 1 MB, 1 affects gameplay', 'profile:Cup'))
+        out = self.run_menu('Pdrddd' + 'rr')
+        self.assertEqual((out['profile'], out['profile_warn'], out['host_profile']), ('Olecci (host)', '1', 'host:00000000000000a1'))
+        self.assertEqual(out['profile_info'], '5 mods, 40 MB - 41 days since you joined - deleting frees 12 MB')
+        out = self.run_menu('Pdrddd' + 'l')   # (around: No mods last)
+        self.assertEqual((out['profile'], out['host_profile']), ('No mods', 'none'))
+        self.run_menu('Pdrddd' + 'rrW')
+        self.assertIn('host_profile = host:00000000000000a1', self.ini.read_text())
+        out = self.run_menu('P')   # (read back, hosting: chosen again)
+        self.assertEqual((out['profile'], out['host_profile']), ('Olecci (host)', 'host:00000000000000a1'))
+
+    def test_room_mods_profile_gone_or_not_understood(self):
+        self.ini.write_text('mode = host\nhost_profile = profile:Torneo\n')
+        out, log = self.run_logged('P')
+        self.assertEqual((out['profile'], out['host_profile']), ('My mods', 'own'))
+        self.assertIn('[mods] host profile profile:Torneo not found', log)
+        self.assertEqual(self.run_menu('')['host_profile'], 'profile:Torneo')   # (no list yet: as netplay.ini says)
+        for bad in ('mine', 'host:zz', 'host:0', 'profile:', 'profile:../x'):
+            self.ini.write_text(f'mode = host\nhost_profile = {bad}\n')
+            out, log = self.run_logged('')
+            self.assertEqual(out['host_profile'], 'own', bad)
+            self.assertIn(f'host_profile = {bad} not understood', log)
+
     def test_host_id_made_once(self):
         self.ini.write_text('mode = join\nname = Ana\nhost = 10.0.0.2\n')
         first = self.run_menu('I')['id']

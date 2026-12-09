@@ -72,6 +72,7 @@ typedef int SOCKET;
 #include <string.h>
 
 #include "host.h"
+#include "mod_profile.h"
 #include "mod_room.h"
 #include "mod_scan.h"
 #include "mod_sync.h"
@@ -937,7 +938,8 @@ static int mods_peer_name(const ModRoute *from, char *out, size_t n) {
     return 0;
 }
 
-static const char *mods_cache_file(char *out, size_t n) {   /* cache/mods/hashes.txt (made), as hle_fs.c's cache/mods */
+/* cache/mods/hashes.txt (made), as hle_fs.c's cache/mods - a profile's own (D6: root not NULL) */
+static const char *mods_cache_file(char *out, size_t n, const char *profile) {
     const char *root = getenv("SSBU_DATA_ROOT");
     char dir[600];
     if (root) snprintf(dir, sizeof dir, "%s/cache", root);
@@ -945,7 +947,9 @@ static const char *mods_cache_file(char *out, size_t n) {   /* cache/mods/hashes
     CreateDirectoryA(dir, NULL);
     snprintf(dir + strlen(dir), sizeof dir - strlen(dir), "/mods");
     CreateDirectoryA(dir, NULL);
-    snprintf(out, n, "%s/hashes.txt", dir);
+    char name[64];
+    mod_profile_hashes_name(profile, name, sizeof name);
+    snprintf(out, n, "%s/%s", dir, name);
     return out;
 }
 
@@ -972,8 +976,15 @@ static void mods_tick(void) {
     }
     u32 ldn_host = 0;
     int role = ldn_role(&ldn_host), now = hosting ? 1 : lobby && role == 1 ? 2 : 0;
+    /* hosting with a profile (host-mod-profiles, gpu_menu.c's): its folder - what hle_fs.c loaded - or none */
+    const char *profile = getenv("SSBU_HOST_PROFILE");
+    if (profile && !*profile) profile = NULL;
+    if (now && profile && !strcmp(profile, "none")) {
+        if (!said++) fprintf(stderr, "[mods] hosting with no mods: the room announces none\n");
+        now = 0;
+    }
     const char *borrowed = getenv("SSBU_ROOM_MODS");   /* (playing with another host's mods: its own are not what it plays with) */
-    if (now && borrowed && *borrowed) {
+    if (now && !profile && borrowed && *borrowed) {   /* (a host's profile hosted with: its mods are the ones played) */
         if (!said++) fprintf(stderr, "[mods] playing with another room's mods: the rooms hosted here announce none\n");
         now = 0;
     }
@@ -986,8 +997,11 @@ static void mods_tick(void) {
         h.share = share;
         h.rate = rate;
         h.total = total;
-        mod_root(h.mods, sizeof h.mods);
-        mods_cache_file(h.hash_cache, sizeof h.hash_cache);
+        DWORD a = profile ? GetFileAttributesA(profile) : INVALID_FILE_ATTRIBUTES;
+        int own = a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY);   /* (gone: My mods, as hle_fs.c loaded) */
+        if (own) mod_root(h.mods, sizeof h.mods);
+        else snprintf(h.mods, sizeof h.mods, "%s", profile);
+        mods_cache_file(h.hash_cache, sizeof h.hash_cache, own ? NULL : h.mods);
         h.may_ask = h.lobby ? mods_may_ask : NULL;
         mod_host_set(&h);
     } else if (was) mod_host_set(NULL);

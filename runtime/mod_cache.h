@@ -22,7 +22,8 @@
 #include "mod_scan.h"
 
 #define HOST_MODS 256
-#define HOST_DAYS 30
+#define HOST_WARN_DAYS 30   /* a host not joined for this many days: the profile bar and the Network page say so (it is kept:
+                             * host-mod-profiles D10 - until the player deletes it) */
 
 typedef struct HostFile { char path[MANI_PATH]; uint8_t sha[32]; uint32_t size; } HostFile;
 typedef struct HostMod {
@@ -51,6 +52,10 @@ int host_index_read(const char *cache, uint64_t host_id, HostIndex *h);   /* 1 r
 int host_index_write(const char *cache, const HostIndex *h);               /* written whole, then renamed: 1 */
 void host_index_free(HostIndex *h);
 int mod_cache_delete_host(const char *cache, uint64_t host_id);           /* its index and its folder (its blobs go at the next start) */
+/* The host's folder to look at (mods_join/<host>/, its .host_id the host's) into out, NULL none: its profile (host-mod-profiles) */
+const char *mod_cache_view_dir(const char *cache, uint64_t host_id, char *out, size_t n);
+/* What deleting the host frees: the bytes of its blobs no other host kept uses (each once) */
+uint64_t mod_cache_host_frees(const char *cache, uint64_t host_id);
 /* mods_join/<host>/<mod>/...: the host's active mods as normal mod folders (their files, config.json,
  * an info.toml), hard links to the blobs (copies where links cannot be), and mods_join/<host>/
  * windowsmash.toml with the colors the host plays them in - the room's configuration. Made again
@@ -60,9 +65,10 @@ int mod_cache_views(const char *cache, const HostIndex *h, const char *blobs, ch
 typedef struct HostSummary { uint64_t host_id; char name[MANI_NAME + 1]; long long last; int mods, active; uint64_t bytes; } HostSummary;
 int mod_cache_hosts(const char *cache, HostSummary *out, int most);        /* the hosts kept, the last joined first */
 
-/* At start: the .part files of a download cut short gone; then the hosts not joined for `days`, and
- * the blobs no host uses (a day old at least). now: seconds since 1970. */
-void mod_cache_tidy(const char *cache, long long now, int days);
+/* At start: the .part files of a download cut short gone; then the hosts whose index cannot be read (a host
+ * is kept until the player deletes it, however long ago it was joined), and the blobs no host uses (a day old
+ * at least). now: seconds since 1970. */
+void mod_cache_tidy(const char *cache, long long now);
 
 /* ---- a manifest against what is kept ---- */
 enum { RS_SAME, RS_MOVED, RS_CHANGED, RS_NEW, RS_REMOVED, RS_UNAVAILABLE, RS_DROPPED };

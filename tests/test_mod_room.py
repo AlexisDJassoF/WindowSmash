@@ -5,6 +5,7 @@ is an older game, and the online lobby's way: over the game, behind it, then Res
 Built with tests/mod_room_test.c (host and guest in one process)."""
 from pathlib import Path
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,7 +34,7 @@ class RoomTests(unittest.TestCase):
         flags = ['-O1', '-g', '-w', '-D_GNU_SOURCE', '-pthread', '-I', str(ROOT / 'runtime'), '-I', str(ROOT / 'runtime/linux/include'),
                  '-I', str(DXVK_INCLUDE / 'windows'), '-I', str(DXVK_INCLUDE / 'directx')]
         srcs = ['tests/mod_room_test.c'] + [f'runtime/{f}' for f in ('mod_room.c', 'mod_cache.c', 'mod_fetch.c', 'mod_sync.c', 'mod_zip.c',
-                                                                       'mod_manifest.c', 'mod_sha256.c', 'mod_scan.c', 'mod_normalize.c', 'mod_menu.c', 'mod_roster.c', 'mod_recovery.c', 'net_menu.c')]
+                                                                       'mod_manifest.c', 'mod_sha256.c', 'mod_scan.c', 'mod_normalize.c', 'mod_menu.c', 'mod_roster.c', 'mod_recovery.c', 'net_menu.c', 'mod_profile.c')]
         r = subprocess.run([CC, *flags, *[str(ROOT / s) for s in srcs], '-lm', '-o', str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
             raise AssertionError(f'compiling the test failed:\n{r.stdout}{r.stderr}')
@@ -152,15 +153,89 @@ class RoomTests(unittest.TestCase):
         self.assertEqual(out['steps'][-1][0], READY)   # (3 s without an answer: as before)
         self.assertEqual(out['env'], '')
 
-    def test_moved_mod_applied_without_asking(self):
+    # ---- the saved profile of a host (host-mod-profiles D11) ----
+
+    def index(self):
+        return (self.dir / 'me' / 'mods_join' / '.hosts' / '0000000000001234' / 'host.toml').read_text()
+
+    def mods_of(self, toml):
+        """The index less its time of the last join (what a decline must leave as it was)"""
+        return re.sub(r'(?m)^last = .*$', '', toml)
+
+    def test_moved_mod_asks_before_overwriting(self):
         self.host_mod('Link Dark', {'fighter/link/model/body/c05/model.numdlb': b'dark' * 100})
         self.run_room('wlaw')
         (self.host / 'windowsmash.toml').write_text('[mod."Link Dark"]\nlink.c05 = "c06"\n')
-        out = self.run_room('w')
+        out = self.run_room('w')   # (nothing to download, but the saved profile changes: asked)
+        self.assertEqual(out['steps'][-1][0], DIALOG)
+        self.assertIn(('>', 'Link Dark (Link, color 7) - moved from color 6, nothing to download'), out['lines'])
+        self.assertIn(('!', 'Accepting overwrites your saved profile Alexis'), out['lines'])
+        self.assertEqual(out['buttons'][0], 'Apply')
+        out = self.run_room('wlaw')   # (Apply: the saved profile overwritten)
         self.assertEqual(out['steps'][-1][0], READY)
-        self.assertIn('1 moved', out['note'])
-        toml = (self.dir / 'me' / 'mods_join' / '.hosts' / '0000000000001234' / 'host.toml').read_text()
-        self.assertIn('to = [-1, -1, -1, -1, -1, 6, -1, -1]', toml)
+        self.assertIn('to = [-1, -1, -1, -1, -1, 6, -1, -1]', self.index())
+
+    def test_new_mods_ask_and_decline_keeps_the_profile(self):
+        self.host_mod('Pikachu Ice', {SKIN: b'ice' * 2000})
+        self.run_room('wlaw')
+        view = self.dir / 'me' / 'mods_join' / 'Alexis'
+        copy = self.dir / 'me' / 'mods_profiles' / 'Alexis (copy)'   # (a profile duplicated from it: hard links, as mod_profile_copy)
+        for f in view.rglob('*'):
+            if f.is_file() and f.name != '.host_id':
+                (copy / f.relative_to(view)).parent.mkdir(parents=True, exist_ok=True)
+                os.link(f, copy / f.relative_to(view))
+        before = self.index()
+        self.host_mod('Physics', {PARAM: b'prc' * 100})
+        self.host_mod('Pikachu Ice', {SKIN: b'ice2' * 2000})
+        ini = self.dir / 'netplay.ini'
+        ini.write_text('host_profile = host:0000000000001234\n')
+        out = self.run_room('w', extra_env={'SSBU_NETPLAY_INI': str(ini)})
+        self.assertEqual(out['steps'][-1][0], DIALOG)
+        self.assertIn(('!', 'Accepting overwrites your saved profile Alexis (the profile you host with)'), out['lines'])
+        out = self.run_room('wb')   # (Play without them: the profile as it was, but the time of the last join)
+        self.assertEqual(out['steps'][-1][0], READY)
+        self.assertEqual(self.mods_of(self.index()), self.mods_of(before))
+        self.assertGreaterEqual(int(re.search(r'(?m)^last = (\d+)', self.index()).group(1)), int(re.search(r'(?m)^last = (\d+)', before).group(1)))
+        self.assertEqual((view / 'Pikachu Ice' / SKIN).read_bytes(), b'ice' * 2000)
+        self.run_room('wra')   # (Menu: the same)
+        self.assertEqual(self.mods_of(self.index()), self.mods_of(before))
+        out = self.run_room('wlaw')   # (Download and apply: overwritten)
+        self.assertEqual(out['steps'][-1][0], READY)
+        self.assertEqual((view / 'Pikachu Ice' / SKIN).read_bytes(), b'ice2' * 2000)
+        self.assertTrue((view / 'Physics').is_dir())
+        self.assertEqual((copy / 'Pikachu Ice' / SKIN).read_bytes(), b'ice' * 2000)   # (the duplicate: as it was)
+        self.assertFalse((copy / 'Physics').exists())
+        out = self.run_room('w')   # (no difference now: no question)
+        self.assertEqual(out['steps'][-1][0], READY)
+        self.assertNotIn('overwrites', ' '.join(t for _, t in out['lines']))
+
+    def test_always_overwrites_and_says_so(self):
+        self.host_mod('Pikachu Ice', {SKIN: b'ice' * 2000})
+        self.run_room('ww', 'always')
+        out = self.run_room('ww', 'always')
+        self.assertNotIn('updated', out['note'])   # (as last time: nothing changed)
+        self.host_mod('Fox Blue', {'fighter/fox/model/body/c02/model.numdlb': b'fox' * 100})
+        out = self.run_room('ww', 'always')
+        self.assertEqual(out['steps'][-1][0], READY)
+        self.assertIn("Alexis's profile updated", out['note'])
+        self.assertIn('Fox Blue', self.index())
+        out = self.run_room('ww', 'never')   # (never: not even asked - the profile as it is)
+        self.assertNotIn('updated', out.get('note', ''))
+
+    def test_hosting_with_a_hosts_profile(self):
+        """host-mod-profiles: who joined Alexis hosts with "Alexis" (mods_join/Alexis/, what net_relay.c announces then);
+        Alexis joins that room and finds every file among its own mods - nothing downloaded"""
+        self.skins()
+        self.run_room('wlaw')
+        view = self.dir / 'me' / 'mods_join' / 'Alexis'
+        self.assertTrue((view / 'Pikachu Ice' / SKIN).exists())
+        self.host, self.mine = view, self.host   # (the room hosted with the view; Alexis's own mods join it)
+        out = self.run_room('w')
+        self.assertIn(('i', '2 files copied from your own mods'), out['lines'])
+        self.assertTrue(all(t.endswith('(0 KB)') or '(0 KB) -' in t for k, t in out['lines'] if k in '+!'), out['lines'])
+        out = self.run_room('wlaw')
+        self.assertEqual(out['steps'][-1][0], READY)
+        self.assertEqual(out['env'], '0000000000001234:mirror')
 
     def test_lobby(self):
         self.skins()

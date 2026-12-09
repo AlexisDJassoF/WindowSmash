@@ -253,7 +253,7 @@ class CacheTests(unittest.TestCase):
         (self.own / 'Mine' / 'fighter/lucina/model/body/c01/model.numdlb').write_bytes(b'm')
         (own / 'vc_lucina_c01.nus3audio').write_bytes(b'x')
         (game / 'sound/bank/fighter_voice/vc_lucina_c01.nus3bank').write_bytes(b'NUS3 lucina')
-        (self.dir / 'cache/mods').mkdir(parents=True)
+        (self.dir / 'cache/mods').mkdir(parents=True, exist_ok=True)   # (beside mods_join/: the room's view's too, host-mod-profiles D3)
         (self.dir / 'cache/mods/verdicts.txt').write_text('')
         got = self.load(A, 'overlay', own=True, game=game)
         self.assertNotIn('vc_lucina_c01.nus3bank', ' '.join(got))   # (its own: no verdict, loaded as it is)
@@ -274,11 +274,11 @@ class CacheTests(unittest.TestCase):
         self.accept([moved])
         self.assertEqual(self.load(A, 'mirror')[tex.replace('c01', 'c03')], 'SSJ4 Donkey Kong @fighter/donkey/c03')   # (its directory moves with it)
 
-    # ---- forgetting -------------------------------------------------------------------------------
-    def test_old_host_forgotten_and_its_files_with_it(self):
+    # ---- keeping (host-mod-profiles D10: a host is kept until it is deleted) ----------------------
+    def test_old_host_kept_unread_one_forgotten_and_loose_files_gone(self):
         common = b'shared by both' * 20
         now = int(time.time())
-        self.accept([skin('Mario Gold', 'mario', 3, common), skin('A only', 'link', 1, b'only A' * 10)], host=A, now=now - 31 * DAY)
+        self.accept([skin('Mario Gold', 'mario', 3, common), skin('A only', 'link', 1, b'only A' * 10)], host=A, now=now - 45 * DAY)
         self.accept([skin('Mario Gold', 'mario', 3, common)], host=B, now=now - 2 * DAY)
         old = now - 31 * DAY
         for b in (self.cache / '.blobs').iterdir():
@@ -286,11 +286,17 @@ class CacheTests(unittest.TestCase):
         (self.cache / '.blobs' / ('ab' * 32 + '.part')).write_bytes(b'unfinished')
         fresh = self.cache / '.blobs' / ('cd' * 32)   # (a cancelled download's, an hour old: kept for the next try)
         fresh.write_bytes(b'x')
+        stale = self.cache / '.blobs' / ('ef' * 32)   # (no host's, two days old: gone)
+        stale.write_bytes(b'y')
+        os.utime(stale, (now - 2 * DAY, now - 2 * DAY))
+        broken = self.cache / '.hosts' / '00000000000000c3'   # (a host without its index: forgotten)
+        broken.mkdir(parents=True)
         _, log = self.run_exe('tidy', self.cache, now)
-        self.assertFalse((self.cache / '.hosts' / f'{A:016x}').exists())
+        self.assertTrue((self.cache / '.hosts' / f'{A:016x}' / 'host.toml').exists())   # (45 days: kept)
         self.assertTrue((self.cache / '.hosts' / f'{B:016x}' / 'host.toml').exists())
-        self.assertEqual(sorted(self.blobs()), sorted([hashlib.sha256(common).hexdigest(), 'cd' * 32]))
-        self.assertIn('forgotten', log)
+        self.assertFalse(broken.exists())
+        self.assertIn('no index; forgotten', log)
+        self.assertEqual(sorted(self.blobs()), sorted([hashlib.sha256(common).hexdigest(), hashlib.sha256(b'only A' * 10).hexdigest(), 'cd' * 32]))
 
     def test_delete_a_host(self):
         self.accept([skin('Mario Gold', 'mario', 3, b'gold')])

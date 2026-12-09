@@ -60,6 +60,16 @@ typedef struct ModList {
 
 /* data_root's mods/ (SSBU_DATA_ROOT, else next to save/) */
 const char *mod_root(char *out, size_t n);
+/* The folder a mods folder's caches go in (cache/mods there): a profile's (mods_profiles/<n>, mods_join/<n>,
+ * openspec host-mod-profiles) the folder mods_profiles/ or mods_join/ is in, the same as mods/'s; any other
+ * root's parent ("." for a bare name). The caches are keyed by the mods' content, so profiles share them. */
+const char *mod_data_root(const char *root, char *out, size_t n);
+/* A root's tag: 16 hex digits of FNV-1a of its path (made absolute when it exists), for what is kept per
+ * mods folder in the shared cache (hashes-<tag>.txt, moved/<tag>/) */
+void mod_root_tag(const char *root, char out[17]);
+/* A host's profile (a folder right inside mods_join/): read only - the actions below refuse it
+ * ("Duplicate this profile to edit it"); it is made again when that host's mods are accepted */
+int mod_root_read_only(const char *root);
 /* Reads root (created if missing): 1 read, 0 not (the list then empty). Frees what was there. */
 int mod_scan(ModList *l, const char *root);
 void mod_list_free(ModList *l);
@@ -78,7 +88,8 @@ int mod_config_has_new_file(const char *root, const ModInfo *m, const char *path
 
 /* The actions; each 1 done (and the list read again), else 0 with why into err */
 int mod_set_enabled(ModList *l, int i, int on, char *err, size_t n);   /* the folder renamed, '.' added or taken off */
-int mod_delete(ModList *l, int i, char *err, size_t n);                /* the folder and all in it (only inside mods/) */
+int mod_delete(ModList *l, int i, char *err, size_t n);                /* the folder and all in it (only inside its mods folder:
+                                                                          * mods/ or a custom profile's, never a host's) */
 /* Its colors moved by delta (all of them together, inside c00..c07). Another mod at the destination is
  * left as it is (the menu asks first: mod_occupants). Saved in windowsmash.toml. */
 int mod_move(ModList *l, int i, int delta, char *err, size_t n);
@@ -138,6 +149,8 @@ int mod_color_plan(const ModList *l, const ModInfo *m, ModColorFile **out, int *
 void mod_color_plan_free(ModColorFile *v, int n);
 /* cache/mods/colors/ of mods no longer in the folder (or changed since) removed: how many */
 int mod_colors_tidy(const ModList *l);
+/* The same against the mods' content hashes given (every profile's), root any of them */
+int mod_colors_tidy_known(const char *root, const uint64_t *hashes, int n);
 
 /* What the game loads (mod_arc.h): every enabled mod's data files at their paths as loaded, each
  * path once, the first mod in order winning (the others' logged); *out malloc'd, mod_load_free

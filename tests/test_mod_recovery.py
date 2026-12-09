@@ -27,7 +27,7 @@ class RecoveryTests(unittest.TestCase):
         flags = ['-O1', '-w', '-D_GNU_SOURCE', '-I', str(ROOT / 'runtime'), '-I', str(ROOT / 'runtime/linux/include'),
                  '-I', str(DXVK_INCLUDE / 'windows'), '-I', str(DXVK_INCLUDE / 'directx')]
         mods = [str(ROOT / 'runtime' / f) for f in ('mod_scan.c', 'mod_normalize.c', 'mod_roster.c', 'mod_recovery.c', 'mod_cache.c', 'mod_fetch.c', 'mod_sync.c',
-                                                     'mod_zip.c', 'mod_manifest.c', 'mod_sha256.c')]
+                                                     'mod_zip.c', 'mod_manifest.c', 'mod_sha256.c', 'mod_profile.c')]
         for exe, main, extra in (('rec', 'tests/mod_recovery_test.c', ['runtime/mod_recovery.c', 'runtime/mod_scan.c', 'runtime/mod_normalize.c']),
                                  ('menu', 'tests/mod_menu_test.c', None)):
             srcs = [str(ROOT / f) for f in extra] if extra else [str(ROOT / 'runtime/mod_menu.c'), *mods]
@@ -226,6 +226,31 @@ class RecoveryTests(unittest.TestCase):
         out = self.menu()
         self.assertIn('no mod is new: probably not the mods', out['question'])
         self.assertIn('It failed twice in a row with these mods', out['question'])
+
+    def test_question_over_the_profile_the_session_loaded(self):
+        """A session hosted with a profile (host-mod-profiles): its question opens over that profile; a host's
+        is read only - no disabling, no going back"""
+        self.mod('Clark', 'fighter/mario/model/body/c00/model.numdlb')
+        view = self.root / 'mods_join' / 'Alexis'
+        (view / 'LinkOscuro' / LINK).parent.mkdir(parents=True)
+        (view / 'LinkOscuro' / LINK).write_bytes(b'x' * 16)
+        (view / '.host_id').write_text('00000000000000a1\n')
+        idx = self.root / 'mods_join' / '.hosts' / '00000000000000a1'
+        idx.mkdir(parents=True)
+        (idx / 'host.toml').write_text('host_id = "00000000000000a1"\nname = "Alexis"\nlast = 1\n')
+        self.session('root', str(view), 'begin', 'LinkOscuro:2', 'running', 'file', 'LinkOscuro', LINK, 'crash')
+        self.assertIn(f'root = {view}', (self.cache / 'session.txt').read_text())
+        out = self.menu()
+        self.assertEqual((out['root'], out['dialog'][0], out['tile']), (str(view), '2', '2:Link'))
+        self.assertTrue(out['question'].endswith('Start without mods this time|Ignore'), out['question'])
+        self.assertNotIn('Disable', out['question'])
+        prof = self.root / 'mods_profiles' / 'Cup'   # (a profile of its own: as My mods)
+        (prof / 'LinkOscuro' / LINK).parent.mkdir(parents=True)
+        (prof / 'LinkOscuro' / LINK).write_bytes(b'x' * 16)
+        self.session('root', str(prof), 'begin', 'LinkOscuro:2', 'running', 'file', 'LinkOscuro', LINK, 'crash')
+        out = self.menu('a')
+        self.assertTrue((prof / '.LinkOscuro').is_dir())
+        self.assertEqual(out['root'], str(prof))
 
     def test_safe_mode(self):
         self.mod('Clark', 'fighter/mario/model/body/c00/model.numdlb')

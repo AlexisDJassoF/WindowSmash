@@ -514,10 +514,9 @@ void mod_report_free(ModReport *r) {
 #include <sys/stat.h>
 #include <unistd.h>
 
-void mod_normalize_cache(const char *mods_root, char *out, size_t n) {
-    const char *slash = strrchr(mods_root, '/');
-    if (slash) snprintf(out, n, "%.*s/cache/mods", (int)(slash - mods_root), mods_root);
-    else snprintf(out, n, "cache/mods");
+void mod_normalize_cache(const char *mods_root, char *out, size_t n) {   /* (a profile's: the same as mods/'s, mod_data_root) */
+    char data[1024];
+    snprintf(out, n, "%s/cache/mods", mod_data_root(mods_root, data, sizeof data));
 }
 
 static void make_dirs(const char *path) {   /* every folder of path */
@@ -795,15 +794,25 @@ int mod_plan_get(const ModInfo *m, const char *root, uint64_t hash, ModReport *p
     return 1;
 }
 
+int mod_room_plan_has(const ModInfo *m, const char *root) {
+    char p[4096];
+    struct stat st;
+    snprintf(p, sizeof p, "%s/%s/" NORMALIZE_PLAN_FILE, root, m->dir);
+    return !stat(p, &st);
+}
+
 int mod_plan_text(const ModInfo *m, const char *root, char *out, size_t n) {
     if (n) out[0] = 0;
-    uint64_t hash = mod_content_hash(m, root);
-    if (mod_verdict_get(root, hash) != VERDICT_FIX) return 0;
-    char dir[2200], file[2400];
-    mod_dir_of(root, hash, dir, sizeof dir);
-    snprintf(file, sizeof file, "%s/manifest.txt", dir);
     ModReport plan;
-    if (!report_load(m, file, 1, &plan)) return 0;
+    memset(&plan, 0, sizeof plan);
+    if (!room_plan(m, root, &plan)) {   /* (a room's mod, hosted again: its host's corrections travel on - host-mod-profiles D4) */
+        uint64_t hash = mod_content_hash(m, root);
+        if (mod_verdict_get(root, hash) != VERDICT_FIX) return 0;
+        char dir[2200], file[2400];
+        mod_dir_of(root, hash, dir, sizeof dir);
+        snprintf(file, sizeof file, "%s/manifest.txt", dir);
+        if (!report_load(m, file, 1, &plan)) return 0;
+    }
     size_t o = 0;
     for (int i = 0; i < plan.n && o < n; i++) {
         const ModFinding *x = &plan.v[i];
@@ -820,7 +829,7 @@ int mod_normalize_pending(const ModList *l, int *idx, int max) {
     int k = 0;
     for (int i = 0; i < l->n && k < max; i++) {
         const ModInfo *m = &l->mods[i];
-        if (!m->enabled) continue;
+        if (!m->enabled || mod_room_plan_has(m, l->root)) continue;   /* (its host's corrections: nothing to ask) */
         uint64_t h = mod_content_hash(m, l->root);
         if (mod_verdict_get(l->root, h) != VERDICT_NONE) continue;
         ModReport r;
@@ -840,11 +849,19 @@ static int known(void *ctx, uint64_t h) {
 
 int mod_normalize_tidy(const ModList *l) {
     if (l->off || !l->n) return 0;   /* (nothing read: nothing to tell what is not a mod's any more) */
-    Known k = {calloc((size_t)l->n + 1, sizeof(uint64_t)), 0};
-    if (!k.h) return 0;
-    for (int i = 0; i < l->n; i++) k.h[k.n++] = mod_content_hash(&l->mods[i], l->root);
+    uint64_t *h = calloc((size_t)l->n + 1, sizeof(uint64_t));
+    if (!h) return 0;
+    for (int i = 0; i < l->n; i++) h[i] = mod_content_hash(&l->mods[i], l->root);
+    int gone = mod_normalize_tidy_known(l->root, h, l->n);
+    free(h);
+    return gone;
+}
+
+int mod_normalize_tidy_known(const char *root, const uint64_t *hashes, int nh) {
+    if (nh <= 0) return 0;
+    Known k = {(uint64_t *)hashes, nh};
     char cache[2048], dir[2200];
-    mod_normalize_cache(l->root, cache, sizeof cache);
+    mod_normalize_cache(root, cache, sizeof cache);
     snprintf(dir, sizeof dir, "%s/normalized", cache);
     int gone = 0;
     DIR *d = opendir(dir);
@@ -859,10 +876,9 @@ int mod_normalize_tidy(const ModList *l) {
     }
     if (d) closedir(d);
     char vp[2100];
-    verdicts_path(l->root, vp, sizeof vp);
+    verdicts_path(root, vp, sizeof vp);
     struct stat st;
-    if (!stat(vp, &st)) verdicts_rewrite(l->root, 0, VERDICT_NONE, NULL, known, &k);
-    free(k.h);
+    if (!stat(vp, &st)) verdicts_rewrite(root, 0, VERDICT_NONE, NULL, known, &k);
     return gone;
 }
 #else
@@ -877,5 +893,7 @@ int mod_normalize_decide(const ModInfo *m, const char *r, int v, char *err, size
 int mod_plan_get(const ModInfo *m, const char *r, uint64_t h, ModReport *p, char *d, size_t n) { (void)m; (void)r; (void)h; (void)d; (void)n; memset(p, 0, sizeof *p); return 0; }
 int mod_normalize_pending(const ModList *l, int *idx, int max) { (void)l; (void)idx; (void)max; return 0; }
 int mod_normalize_tidy(const ModList *l) { (void)l; return 0; }
+int mod_normalize_tidy_known(const char *r, const uint64_t *h, int n) { (void)r; (void)h; (void)n; return 0; }
 int mod_plan_text(const ModInfo *m, const char *root, char *out, size_t n) { (void)m; (void)root; if (n) out[0] = 0; return 0; }
+int mod_room_plan_has(const ModInfo *m, const char *root) { (void)m; (void)root; return 0; }
 #endif

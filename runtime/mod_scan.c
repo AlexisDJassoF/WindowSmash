@@ -39,6 +39,57 @@ const char *mod_root(char *out, size_t n) {
     return out;
 }
 
+const char *mod_data_root(const char *root, char *out, size_t n) {
+    char p[1024];
+    snprintf(p, sizeof p, "%s", root);
+    size_t l = strlen(p);
+    while (l > 1 && (p[l - 1] == '/' || p[l - 1] == '\\')) p[--l] = 0;
+    char *slash = strrchr(p, '/');
+    if (!slash) { snprintf(out, n, "."); return out; }
+    *slash = 0;   /* (its parent) */
+    const char *base = strrchr(p, '/');
+    base = base ? base + 1 : p;
+    if (!strcmp(base, "mods_profiles") || !strcmp(base, "mods_join")) {   /* (a profile's: beside mods/) */
+        char *up = strrchr(p, '/');
+        if (up) *up = 0;
+        else snprintf(p, sizeof p, ".");
+    }
+    snprintf(out, n, "%s", p[0] ? p : "/");
+    return out;
+}
+
+int mod_root_read_only(const char *root) {
+    char p[1024];
+    snprintf(p, sizeof p, "%s", root);
+    size_t l = strlen(p);
+    while (l > 1 && (p[l - 1] == '/' || p[l - 1] == '\\')) p[--l] = 0;
+    char *slash = strrchr(p, '/');
+    if (!slash) return 0;
+    *slash = 0;
+    const char *base = strrchr(p, '/');
+    return !strcmp(base ? base + 1 : p, "mods_join");
+}
+
+/* A host's profile's (mods_join/<host>/): nothing of it changes - why into err */
+static int read_only(const ModList *l, char *err, size_t n) {
+    if (!mod_root_read_only(l->root)) return 0;
+    snprintf(err, n, "Duplicate this profile to edit it");
+    return 1;
+}
+
+void mod_root_tag(const char *root, char out[17]) {
+    char real[4096];
+    const char *p = root;
+#ifndef _WIN32
+    if (realpath(root, real)) p = real;
+#else
+    (void)real;
+#endif
+    uint64_t h = 1469598103934665603ull;
+    for (; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ull;
+    snprintf(out, 17, "%016llx", (unsigned long long)h);
+}
+
 uint64_t (*mod_body_hook)(const char *fighter, int color);
 void *(*mod_game_file_hook)(const char *path, uint64_t *size);
 
@@ -1151,10 +1202,17 @@ static int write_same(const char *file, const unsigned char *b, size_t n) {
     return 0;
 }
 
-/* cache/mods/moved/<mod>/<path>: into out */
+/* cache/mods/moved/<mod>/<path> (mods/'s), moved/<its root's tag>/<mod>/<path> (a profile's: its colors its own): into out */
 static void moved_file(const ModList *l, const ModInfo *m, const char *path, char *out, size_t n) {
-    size_t rl = strlen(l->root);
-    snprintf(out, n, "%.*s/cache/mods/moved/%s/%s", (int)(rl >= 5 && !strcmp(l->root + rl - 5, "/mods") ? rl - 5 : rl), l->root, m->key, path);
+    char cache[2048], own[1024], tag[17];
+    mod_normalize_cache(l->root, cache, sizeof cache);
+    mod_root(own, sizeof own);
+    const char *base = strrchr(l->root, '/');
+    if (!strcmp(l->root, own) || (base && !strcmp(base, "/mods"))) snprintf(out, n, "%s/moved/%s/%s", cache, m->key, path);
+    else {
+        mod_root_tag(l->root, tag);
+        snprintf(out, n, "%s/moved/%s/%s/%s", cache, tag, m->key, path);
+    }
 }
 
 static int moved_prc(const ModList *l, const ModInfo *m, const char *path, char *src, size_t n) {
@@ -1494,8 +1552,18 @@ int mod_color_plan(const ModList *l, const ModInfo *m, ModColorFile **out, int *
 
 int mod_colors_tidy(const ModList *l) {
     if (l->off || !l->n) return 0;
-    char cache[2048], dir[2200], mine[2300];
-    mod_normalize_cache(l->root, cache, sizeof cache);
+    uint64_t *h = calloc((size_t)l->n + 1, sizeof(uint64_t));
+    if (!h) return 0;
+    for (int i = 0; i < l->n; i++) h[i] = mod_content_hash(&l->mods[i], l->root);
+    int gone = mod_colors_tidy_known(l->root, h, l->n);
+    free(h);
+    return gone;
+}
+
+int mod_colors_tidy_known(const char *root, const uint64_t *hashes, int nh) {
+    if (nh <= 0) return 0;
+    char cache[2048], dir[2200];
+    mod_normalize_cache(root, cache, sizeof cache);
     snprintf(dir, sizeof dir, "%s/colors", cache);
     DIR *d = opendir(dir);
     if (!d) return 0;
@@ -1504,10 +1572,8 @@ int mod_colors_tidy(const ModList *l) {
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
         int known = 0;
-        for (int i = 0; i < l->n && !known; i++) {
-            plan_dir(l, &l->mods[i], mine, sizeof mine);
-            known = !strcmp(strrchr(mine, '/') + 1, e->d_name);
-        }
+        unsigned long long x = strtoull(e->d_name, NULL, 16);
+        for (int i = 0; i < nh && !known; i++) known = (hashes[i] ^ (0x9e3779b97f4a7c15ull * COLOR_PLAN_VERSION)) == x;   /* (plan_dir's) */
         if (known) continue;
         char p[4096];
         snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
@@ -1763,6 +1829,7 @@ static void rescan_keep(ModList *l) {
 }
 
 int mod_set_enabled(ModList *l, int i, int on, char *err, size_t n) {
+    if (read_only(l, err, n)) return 0;
     if (i < 0 || i >= l->n) { snprintf(err, n, "No mod selected"); return 0; }
     ModInfo *m = &l->mods[i];
     if (m->enabled == !!on) return 1;
@@ -1797,6 +1864,7 @@ static int remove_tree(const char *path) {
 }
 
 int mod_delete(ModList *l, int i, char *err, size_t n) {
+    if (read_only(l, err, n)) return 0;
     if (i < 0 || i >= l->n) { snprintf(err, n, "No mod selected"); return 0; }
     ModInfo *m = &l->mods[i];
     char path[1024], real_root[PATH_MAX], real[PATH_MAX];
@@ -1862,6 +1930,7 @@ int mod_occupant(const ModList *l, int i, int delta) {
 }
 
 int mod_move(ModList *l, int i, int delta, char *err, size_t n) {
+    if (read_only(l, err, n)) return 0;
     if (!mod_can_move(l, i, delta)) { snprintf(err, n, "It cannot go there: only colors 1 to 8 of the same body"); return 0; }
     if (!delta) return 1;
     ModInfo *m = &l->mods[i];   /* (a mod already there stays: the menu asked what to do with it) */
@@ -1901,6 +1970,7 @@ int mod_can_move_slot(const ModList *l, int i, int c, int to) {
 }
 
 int mod_move_slot(ModList *l, int i, int c, int to, char *err, size_t n) {
+    if (read_only(l, err, n)) return 0;
     if (!mod_can_move_slot(l, i, c, to)) { snprintf(err, n, "It cannot go there: only colors 1 to 8 of the same body"); return 0; }
     ModInfo *m = &l->mods[i];
     int at = mod_color_to(m, c);
@@ -1929,6 +1999,7 @@ int mod_occupants(const ModList *l, int i, unsigned want, int *who, unsigned *wh
 }
 
 int mod_set_slot_off(ModList *l, int i, int c, int off, char *err, size_t n) {
+    if (read_only(l, err, n)) return 0;
     if (i < 0 || i >= l->n) { snprintf(err, n, "No mod selected"); return 0; }
     ModInfo *m = &l->mods[i];
     if (c < 0 || c >= MOD_COLORS || !(m->all_colors & 1u << c)) { snprintf(err, n, "The mod has no color %d", c + 1); return 0; }
@@ -1976,6 +2047,7 @@ int mod_slots_save(const ModList *l) {
 }
 
 int mod_set_shared(ModList *l, int i, int on, char *err, size_t n) {
+    if (read_only(l, err, n)) return 0;
     if (i < 0 || i >= l->n) { snprintf(err, n, "No such mod"); return 0; }
     ModInfo *m = &l->mods[i];
     int was = m->no_share;
@@ -2027,6 +2099,7 @@ int mod_has_shared_files(const ModInfo *m) { (void)m; return 0; }
 int mod_color_plan(const ModList *l, const ModInfo *m, ModColorFile **out, int *ref) { (void)l; (void)m; *out = NULL; *ref = -1; return 0; }
 void mod_color_plan_free(ModColorFile *v, int n) { (void)n; free(v); }
 int mod_colors_tidy(const ModList *l) { (void)l; return 0; }
+int mod_colors_tidy_known(const char *r, const uint64_t *h, int n) { (void)r; (void)h; (void)n; return 0; }
 int mod_config_has_new_file(const char *root, const ModInfo *m, const char *path) { (void)root; (void)m; (void)path; return 0; }
 #endif
 

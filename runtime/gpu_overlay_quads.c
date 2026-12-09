@@ -1183,10 +1183,86 @@ static float mod_preview(float x, float y, float w, float h, const char *field) 
 }
 
 /* The detail's actions and the colors' boxes as drawn last, for clicks */
-static float action_rects[32], color_rects[32];
-static int naction, ncolor;
+static float action_rects[32], color_rects[32], bar_rects[32];
+static int naction, ncolor, nbar;
 int overlay_menu_actions(float r[32]) { memcpy(r, action_rects, sizeof action_rects); return naction; }
 int overlay_menu_colors(float r[32]) { memcpy(r, color_rects, sizeof color_rects); return ncolor; }
+int overlay_menu_bar(float r[32]) { memcpy(r, bar_rects, sizeof bar_rects); return nbar; }
+
+/* The Mods page's profile bar ('\26', mod_menu.c's bar_row): its arrows at both ends, the profile's name, what it
+ * is and the line under it (its warning after it), "k/n", its buttons - their places kept for clicks
+ * (overlay_menu_bar: the left arrow, the right one, then the buttons) */
+static void mod_bar(float x, float y, float w, float h, int sel, const char *v) {
+    char buf[1200], cut[200];
+    snprintf(buf, sizeof buf, "%s", v);
+    char kind = buf[0], lock = buf[1], hosted = buf[2];
+    char *f[6] = {0};
+    char *p = strchr(buf, '\t');
+    for (int i = 0; i < 6 && p; i++) { *p++ = 0; f[i] = p; p = strchr(p, '\t'); }
+    if (!f[5]) return;   /* (its six fields: name, what, k/n, sub, warn, buttons) */
+    const char *name = f[0], *what = f[1], *pos = f[2], *sub = f[3], *warn = f[4];
+    int k = 0, n = 0;
+    sscanf(pos, "%d/%d", &k, &n);
+    float mid = y + h / 2;
+    if (sel) rbox_edge(x - 1, y - 1, w + 2, h + 2, 6, 3, M_GREEN, M_GREEN_DARK);
+    else rbox_edge(x, y, w, h, 5, 1, M_ROW_EDGE, M_ROW);
+    nbar = 0;
+    /* the arrows: a box at each end, dimmed with nothing that way */
+    float as = h - 16, ax0 = x + 8, ax1 = x + w - 8 - as;
+    for (int side = 0; side < 2; side++) {
+        float ax = side ? ax1 : ax0, cx = ax + as / 2, s = as * 0.22f;
+        int can = side ? k < n : k > 1;
+        unsigned c = can ? (sel ? RGBA(255, 255, 255, 255) : M_TEXT) : RGBA(70, 74, 82, 255);
+        rbox_edge(ax, mid - as / 2, as, as, 6, 1, can ? RGBA(70, 74, 82, 255) : M_ROW_EDGE, RGBA(22, 23, 27, 255));
+        if (side) tri(cx - s * 0.7f, mid - s, c, cx + s * 0.9f, mid, c, cx - s * 0.7f, mid + s, c);
+        else tri(cx + s * 0.7f, mid - s, c, cx - s * 0.9f, mid, c, cx + s * 0.7f, mid + s, c);
+        float *r = bar_rects + 4 * nbar++;
+        r[0] = ax, r[1] = mid - as / 2, r[2] = as, r[3] = as;
+    }
+    /* the buttons, from the right arrow leftwards (kept in their own order) */
+    char btn[120];
+    snprintf(btn, sizeof btn, "%s", f[5] ? f[5] : "");
+    char *b[4];
+    int nb = 0;
+    for (char *t = btn, *next; t && *t && nb < 4; t = next) {
+        next = strchr(t, '|');
+        if (next) *next++ = 0;
+        b[nb++] = t;
+    }
+    float bh = CELL_H * 0.8f + 12, right = ax1 - 12, bx[4];
+    for (int i = nb - 1; i >= 0; i--) {
+        float bw = text_w(b[i], 0.8f, 0) + 26;
+        bx[i] = right - bw;
+        right = bx[i] - 8;
+    }
+    for (int i = 0; i < nb; i++) {
+        float bw = text_w(b[i], 0.8f, 0) + 26;
+        int del = !strcmp(b[i], "Delete");
+        rbox_edge(bx[i], mid - bh / 2, bw, bh, bh / 2, 1, del ? RGBA(120, 60, 56, 255) : RGBA(84, 88, 98, 255), RGBA(34, 36, 41, 255));
+        unsigned tc = del ? RGBA(255, 190, 180, 255) : RGBA(220, 224, 230, 255);
+        text_ex(bx[i] + 13, mid - CELL_H * 0.4f, 0.8f, 0, tc, tc, 0, b[i]);
+        float *r = bar_rects + 4 * nbar++;
+        r[0] = bx[i], r[1] = mid - bh / 2, r[2] = bw, r[3] = bh;
+    }
+    /* "k/n", then the name and what it is, the line under it */
+    float pw = text_w(pos, 0.8f, 0);
+    text_ex(right - pw - 4, mid - CELL_H * 0.4f, 0.8f, 0, M_DIM, M_DIM, 0, pos);
+    right -= pw + 20;
+    float nx = ax0 + as + 16;
+    if (lock == 'L') { icon_lock(nx, mid - CELL_H + 2, 16, RGBA(255, 196, 70, 255)); nx += 24; }
+    unsigned nc = sel ? RGBA(255, 255, 255, 255) : RGBA(236, 238, 242, 255);
+    float end = text_ex(nx, mid - CELL_H - 1, 1, 0, nc, nc, 0, fit(name, right - nx, cut, sizeof cut));
+    char kind_text[96];
+    snprintf(kind_text, sizeof kind_text, "%s%s", what, hosted == 'H' ? " - you host rooms with it" : "");
+    unsigned kc = kind == 'H' ? RGBA(255, 210, 140, 255) : kind == 'C' ? RGBA(150, 200, 255, 255) : M_DIM;
+    if (end + 16 < right) text_ex(end + 16, mid - CELL_H * 0.8f - 1, 0.8f, 0, kc, kc, 0, fit(kind_text, (right - end - 16) / 0.8f, cut, sizeof cut));
+    float sx = text_ex(nx, mid + 3, 0.8f, 0, M_DIM, M_DIM, 0, fit(sub, (right - nx) / 0.8f, cut, sizeof cut));
+    if (warn && *warn && sx + 40 < right) {
+        icon_warning(sx + 20, mid + 3 + CELL_H * 0.4f, 14, RGBA(255, 196, 70, 255));
+        unsigned wc = RGBA(255, 226, 170, 255);
+        text_ex(sx + 32, mid + 3, 0.8f, 0, wc, wc, 0, fit(warn, (right - sx - 32) / 0.8f, cut, sizeof cut));
+    }
+}
 
 /* The selected mod's detail ('\22', see mod_menu.c's detail), in the column beside the cards */
 static void mod_detail(float x, float y, float w, float h, const char *fields) {
@@ -1742,7 +1818,7 @@ static void shoulder_cap(float x, float mid, const char *label) {
 /* How much taller than a plain row a row of kind k is: the Network page's heading and rooms, a mod's
  * card; a page's colors (twice as tall); the grid ('\23') none here - it takes the room left */
 static float row_extra(unsigned char k, float row_h, float more) {
-    return k == 6 || k == 7 || k == 15 ? more : k == 20 ? row_h + 14 : 0;
+    return k == 6 || k == 7 || k == 15 || k == 22 ? more : k == 20 ? row_h + 14 : 0;
 }
 
 void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const char *const labels[], const char *const values[],
@@ -1759,7 +1835,7 @@ void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const 
     for (int i = 0; i < n; i++) {
         if (!shown[i] || i == button) continue;
         unsigned char k = (unsigned char)values[i][0];
-        list |= (k >= 6 && k <= 8) || k == 15 || k == 19 || k == 20 || k == 21;
+        list |= (k >= 6 && k <= 8) || k == 15 || k == 19 || k == 20 || k == 21 || k == 22;
         if (k == 19 && grid < 0) grid = i;
         if ((k == 14 || k == 18) && pic < 0) pic = i;
     }
@@ -1769,7 +1845,7 @@ void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const 
     for (int i = 0; i < n; i++) {
         if (!shown[i] || i == button) continue;
         unsigned char k = (unsigned char)values[i][0];
-        if ((k >= 6 && k <= 8) || k == 15 || k == 19 || k == 20 || k == 21) continue;
+        if ((k >= 6 && k <= 8) || k == 15 || k == 19 || k == 20 || k == 21 || k == 22) continue;
         if (k == 14 || k == 18) continue;
         float l = text_w(values[i] + (k < 32), 1, 0);
         if (k >= 3 && k <= 5) { if (l + 72 > callout_w) callout_w = l + 72; }
@@ -1815,7 +1891,7 @@ void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const 
         if (grid_h < 160) grid_h = 160;
         rows_h += grid_h + gap;
     }
-    grid_n = 0, grid_cols = 0, naction = 0, ncolor = 0;
+    grid_n = 0, grid_cols = 0, naction = 0, ncolor = 0, nbar = 0;
     if (rows_h > room_h && room_h > 0) {   /* scrolling: the window of rows around the selected one */
         float tall_of[256];
         int count = n < 256 ? n : 256;
@@ -1941,6 +2017,11 @@ void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const 
         if (kind == 19 || kind == 20) {   /* the Mods page's grid, a page's colors (the whole value: longer than val holds) */
             if (kind == 19) mod_grid(rx, ry, rw, rh, values[i] + 1);
             else mod_colors(rx, ry, rw, rh, values[i] + 1);
+            y += rh + gap;
+            continue;
+        }
+        if (kind == 22) {   /* the Mods page's profile bar */
+            mod_bar(rx, ry, rw, rh, sel, values[i] + 1);
             y += rh + gap;
             continue;
         }

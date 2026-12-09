@@ -40,6 +40,7 @@
 #include "mod_cache.h"
 #include "mod_fetch.h"
 #include "mod_menu.h"
+#include "mod_profile.h"
 #include "mod_room.h"
 #include "mod_sync.h"
 #include "net.h"
@@ -399,7 +400,7 @@ static int pad_click(PadMenu *pm, const MenuRect rects[CROWS], float value_x, fl
 static int net_changed(const NetMenu *nm) {
     const NetSettings *a = &nm->s, *b = &nm->initial;
     return a->mode != b->mode || strcmp(a->name, b->name) || strcmp(a->room, b->room) || strcmp(a->port, b->port) ||
-           (a->mode == NET_MODE_JOIN && strcmp(a->host, b->host));
+           (a->mode == NET_MODE_JOIN && strcmp(a->host, b->host)) || (a->mode == NET_MODE_HOST && strcmp(a->host_profile, b->host_profile));
 }
 
 static unsigned long long mods_print(const ModList *l) {
@@ -515,6 +516,56 @@ static void start_without_mods(void) {
     fprintf(stderr, "[mods] this start goes without mods (the recovery's choice); they stay enabled\n");
 }
 
+/* ---- the profile a room is hosted with (host-mod-profiles) ---- */
+/* The Network page's Room mods choices: the profiles (mod_profiles), then No mods - summed later, the chosen one */
+static void net_profiles(NetMenu *nm, const char *own) {
+    static ModProfile v[PROFILES_MAX];
+    static NetProfile out[NET_PROFILES];
+    int n = mod_profiles(own, v, PROFILES_MAX), k = 0;
+    for (int i = 0; i < n && k < NET_PROFILES - 1; i++, k++) {
+        memset(&out[k], 0, sizeof out[k]);
+        mod_ascii(v[i].name, out[k].name, sizeof out[k].name);
+        if (v[i].kind == PROF_HOST) snprintf(out[k].name + strlen(out[k].name), sizeof out[k].name - strlen(out[k].name), " (host)");
+        mod_profile_spec(&v[i], out[k].spec, sizeof out[k].spec);
+    }
+    memset(&out[k], 0, sizeof out[k]);
+    ModProfile none = {.kind = PROF_NONE};
+    snprintf(out[k].name, sizeof out[k].name, "No mods");
+    snprintf(out[k].spec, sizeof out[k].spec, "none");
+    mod_profile_summary(&none, out[k].sub, sizeof out[k].sub);
+    out[k++].summed = 1;
+    net_menu_set_profiles(nm, out, k);
+}
+
+/* The chosen one's line (its mods counted: a scan of its folder), once */
+static void net_profile_sum(NetMenu *nm, const char *own) {
+    if (!nm->nprofs || nm->profs[nm->prof].summed) return;
+    NetProfile *np = &nm->profs[nm->prof];
+    ModProfile p;
+    mod_profile_resolve(own, np->spec, &p);
+    mod_profile_sum(own, &p);
+    mod_profile_summary(&p, np->sub, sizeof np->sub);
+    mod_profile_warning(&p, (long long)time(NULL), np->warn, sizeof np->warn);
+    np->summed = 1;
+}
+
+/* SSBU_HOST_PROFILE for hle_fs.c and net_relay.c: hosting with a profile other than My mods, its folder (none:
+ * "none"); else unset. A profile gone: My mods, said */
+static void host_profile_env(const NetSettings *s) {
+    const char *spec = s->host_profile;
+    if (s->mode != NET_MODE_HOST || !spec[0] || !strcmp(spec, "own")) { unsetenv("SSBU_HOST_PROFILE"); return; }
+    if (!strcmp(spec, "none")) { setenv("SSBU_HOST_PROFILE", "none", 1); fprintf(stderr, "[mods] hosting with no mods\n"); return; }
+    char own[512];
+    static ModProfile p;
+    if (!mod_profile_resolve(mod_root(own, sizeof own), spec, &p) || p.kind == PROF_OWN) {
+        fprintf(stderr, "[mods] host profile %s not found; hosting with your own mods\n", spec);
+        unsetenv("SSBU_HOST_PROFILE");
+        return;
+    }
+    setenv("SSBU_HOST_PROFILE", p.root, 1);
+    fprintf(stderr, "[mods] hosting with the profile %s (%s)\n", p.name, p.root);
+}
+
 /* A mod enabled in mods/ (a folder not starting with '.'): the safe mode's keys looked for */
 static int mods_enabled_any(void) {
     char root[512];
@@ -571,9 +622,11 @@ void menu_run(void) {
         mod_root(rp.mods_root, sizeof rp.mods_root);
         mod_room_setup(&rp);
         mod_room_tidy();
+        mod_profiles_tidy(rp.mods_root);   /* (a profile's copy cut short gone: host-mod-profiles) */
     }
     if (!display_menu_enabled() && !rec->failed && !safe) {
         net_settings_apply(&ns);
+        host_profile_env(&ns);
         return;
     }
     if (rec->failed || safe) page = P_MODS;
@@ -605,6 +658,9 @@ void menu_run(void) {
     mod_game_file_hook = mod_arc_game_file;   /* (the normalizer's checks: the game's sound banks) */
     mod_scan(&ml, mod_root(mods_root, sizeof mods_root));
     mod_menu_init(&mm, &ml);
+    snprintf(mm.host_profile, sizeof mm.host_profile, "%s", nm.s.host_profile);   /* (the bar's mark of the one hosted with) */
+    net_profiles(&nm, mods_root);
+    int profiles_seen = mm.profiles_changed;
     char rec_dir[1100];
     mod_recovery_dir(rec_dir, sizeof rec_dir);
     int rec_shown = rec->failed || safe;
@@ -694,7 +750,13 @@ void menu_run(void) {
                 m.touched = 1;
                 int r = MOD_EV_NONE;
                 int t = ev == MENU_CLICK && mod_menu_grid(&mm) ? grid_tile((float)in.x, (float)in.y) : -1;
-                int act = -1, color = -1;
+                int act = -1, color = -1, bar = -1;
+                if (ev == MENU_CLICK && mod_menu_grid(&mm)) {   /* (the profile bar's arrows and buttons) */
+                    float br[32];
+                    int nb = overlay_menu_bar(br);
+                    for (int k = 0; k < nb && bar < 0; k++)
+                        if (in.x >= br[k * 4] && in.x < br[k * 4] + br[k * 4 + 2] && in.y >= br[k * 4 + 1] && in.y < br[k * 4 + 1] + br[k * 4 + 3]) bar = k;
+                }
                 if (ev == MENU_CLICK && !mod_menu_grid(&mm)) {   /* (the detail's actions, a page's colors) */
                     float ar[32], cr[32];
                     int na = overlay_menu_actions(ar), nc = overlay_menu_colors(cr);
@@ -703,7 +765,8 @@ void menu_run(void) {
                     for (int k = 0; k < nc && color < 0; k++)
                         if (in.x >= cr[k * 4] && in.x < cr[k * 4] + cr[k * 4 + 2] && in.y >= cr[k * 4 + 1] && in.y < cr[k * 4 + 1] + cr[k * 4 + 3]) color = k;
                 }
-                if (t >= 0) r = mod_menu_click_tile(&mm, t);
+                if (bar >= 0) r = mod_menu_click_bar(&mm, bar);
+                else if (t >= 0) r = mod_menu_click_tile(&mm, t);
                 else if (act >= 0) r = mod_menu_click_action(&mm, act);
                 else if (color >= 0) r = mod_menu_click_color(&mm, color);
                 else if (ev == MENU_CLICK) {
@@ -716,8 +779,8 @@ void menu_run(void) {
                     }
                 } else if (ev != MENU_ERASE) r = mod_menu_event(&mm, ev, in.x);   /* (MOD_EV_BACK at the top: nothing) */
                 if (r == MOD_EV_OPEN_FOLDER) {
-                    snprintf(mm.note, sizeof mm.note, mod_open_folder(mods_root) ? "Opening the mods folder..." : "!Cannot open the mods folder");
-                    fprintf(stderr, "[mods] open folder %s\n", mods_root);
+                    snprintf(mm.note, sizeof mm.note, mod_open_folder(ml.root) ? "Opening the mods folder..." : "!Cannot open the mods folder");   /* (the profile shown's) */
+                    fprintf(stderr, "[mods] open folder %s\n", ml.root);
                 }
                 continue;
             }
@@ -753,8 +816,15 @@ void menu_run(void) {
         int network = page == P_NETWORK || nm.s.mode == NET_MODE_JOIN;
         if (network && !searching) { net_discover_start(); searching = 1; }
         if (network && seconds() - refreshed >= 0.5) { refreshed = seconds(); net_refresh(&nm); }
-        menu_typing = page == P_NETWORK && net_menu_text_row(&nm);
-        mod_gameplay_warning(&ml, nm.mods_warn, sizeof nm.mods_warn);   /* (the Network page: mods that can desync online play) */
+        menu_typing = (page == P_NETWORK && net_menu_text_row(&nm)) || (page == P_MODS && mm.dialog == 5);   /* (a profile's name typed) */
+        if (!strcmp(ml.root, mods_root)) mod_gameplay_warning(&ml, nm.mods_warn, sizeof nm.mods_warn);   /* (the Network page: My mods' that can desync online play) */
+        if (mm.profiles_changed != profiles_seen) {   /* (a profile made, renamed or deleted on the Mods page: the Room mods row's list again) */
+            profiles_seen = mm.profiles_changed;
+            snprintf(nm.s.host_profile, sizeof nm.s.host_profile, "%s", mm.host_profile);
+            net_profiles(&nm, mods_root);
+        }
+        snprintf(mm.host_profile, sizeof mm.host_profile, "%s", nm.s.host_profile);
+        if (page == P_NETWORK) net_profile_sum(&nm, mods_root);
         pm.kind = pad_kind_of(menu_device == MENU_KEYS ? menu_pad_kind_seen : menu_device);   /* (the pad drawn: the one used, or seen, last) */
         snprintf(pm.pad, sizeof pm.pad, "%s", menu_pad_name);
         for (int a = 0; a < 4; a++) pm.axes[a] = menu_axes[a], pm.game_axes[a] = menu_axes_game[a];
@@ -810,7 +880,7 @@ void menu_run(void) {
             if (!mm.dialog && !mm.moving && seconds() - mods_checked >= 1) {
                 mods_checked = seconds();
                 struct stat st;
-                time_t t = !stat(mods_root, &st) ? st.st_mtime : 0;
+                time_t t = !stat(ml.root, &st) ? st.st_mtime : 0;   /* (the profile shown's folder) */
                 if (t != mods_seen) { mods_seen = t; mod_menu_reload(&mm); }
             }
             const char *del, *mv, *folder, *share;
@@ -835,11 +905,14 @@ void menu_run(void) {
             if (!grid) snprintf(to_grid + strlen(to_grid), sizeof to_grid - strlen(to_grid), "\t%s=grid", back);
             if (mm.dialog == 2) snprintf(footer, sizeof footer, "%s=choose\t%s=ignore", accept, back);
             else if (mm.dialog == 3) snprintf(footer, sizeof footer, "%s=choose\t%s=as %s, this time", accept, back, mm.norm_summary ? "they are" : "it is");
+            else if (mm.dialog == 5) snprintf(footer, sizeof footer, "Type the profile's name\t%s=choose\t%s=cancel", accept, back);
             else if (mm.dialog) snprintf(footer, sizeof footer, "%s=choose\t%s=cancel", accept, back);
             else if (mm.moving == MOVING_COLOR)   /* (one of its colors alone) */
                 snprintf(footer, sizeof footer, "%s=choose where this color goes\t%s=place it\t%s=cancel", menu_device == MENU_KEYS ? "< >" : "D-pad", accept, back);
             else if (mm.moving) snprintf(footer, sizeof footer, "%s=choose the color\t%s=place it\t%s=cancel", menu_device == MENU_KEYS ? "< >" : "D-pad", accept, back);
             else if (mm.note[0]) snprintf(footer, sizeof footer, "%s\t%s=open the folder%s\t%s=play", mm.note, folder, to_grid, start);
+            else if (grid && mm.on_bar && m.touched)
+                snprintf(footer, sizeof footer, "%s=another profile\t%s=its actions\t%s=delete it\t%s=play", menu_device == MENU_KEYS ? "< >" : "D-pad", accept, del, start);
             else if (grid && m.touched)
                 snprintf(footer, sizeof footer, "%s%s=open\t%s=open the folder\t%s=play", menu_device == MENU_KEYS ? "" : "Stick=move\t", accept, folder, start);
             else if (m.touched) snprintf(footer, sizeof footer, "Changes apply when you play\t%s=open the folder%s\t%s=play", folder, to_grid, start);
@@ -923,6 +996,7 @@ void menu_run(void) {
         if (!net_settings_save(&keep)) fprintf(stderr, "[menu] cannot write netplay.ini\n");
     }
     net_settings_apply(&nm.s);   /* (Esc: as netplay.ini was; untouched: as it is) */
+    host_profile_env(&nm.s);
     if (m.state == MENU_PLAY && nm.s.mode == NET_MODE_JOIN) room_phase();   /* (its host's mods, before the game) */
     else if (nm.s.mode != NET_MODE_LAUNCHER) unsetenv("SSBU_ROOM_MODS");   /* (another room, or none: the player's own) */
     fprintf(stderr, "[menu] %s: %s at %d%%, upscale %s, pacing %d, window %d, renderer %s\n", m.state == MENU_PLAY ? "play" : "as display.ini was",

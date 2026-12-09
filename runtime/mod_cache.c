@@ -56,15 +56,18 @@ const char *mod_cache_dir(const char *mods_root, char *out, size_t n) {
     }
     make_dir(out);
     char readme[1100];
+    static const char TEXT[] =
+        "The mods of the rooms you joined (NETPLAY.md, \"Mods in a room\"): a folder for each host, and in it a folder\n"
+        "for each of its mods, its files where the game loads them (moved to the colors the host plays them in).\n"
+        "Each host's folder is a profile on the Mods page (read only): used in that host's room, and you can host\n"
+        "with it or duplicate it into a profile of your own. Your own mods, in mods/, are never touched.\n"
+        "Changing files here changes nothing: .hosts/ says what each host has and .blobs/ holds the files,\n"
+        "each once. A host is kept until you delete it (the Mods page's profile bar).\n";
     snprintf(readme, sizeof readme, "%s/README.txt", out);
-    if (stat(readme, &st)) {
+    if (stat(readme, &st) || st.st_size != (off_t)(sizeof TEXT - 1)) {   /* (missing, or an older build's text) */
         FILE *f = fopen(readme, "wb");
         if (f) {
-            fprintf(f, "The mods of the rooms you joined (NETPLAY.md, \"Mods in a room\"): a folder for each host, and in it a folder\n"
-                       "for each of its mods, its files where the game loads them (moved to the colors the host plays them in).\n"
-                       "They are used only in that host's room; your own mods, in mods/, are never touched.\n"
-                       "Changing files here changes nothing: .hosts/ says what each host has and .blobs/ holds the files,\n"
-                       "each once. The Mods page deletes a host; one not joined for %d days goes by itself.\n", HOST_DAYS);
+            fputs(TEXT, f);
             fclose(f);
         }
     }
@@ -117,8 +120,8 @@ int host_index_write(const char *cache, const HostIndex *h) {
     snprintf(tmp, sizeof tmp, "%s.new", file);
     FILE *f = fopen(tmp, "wb");
     if (!f) return 0;
-    fprintf(f, "# WindowSmash: the mods kept from a host's room (mods_join/). The Mods page deletes it; it goes by itself\n"
-               "# %d days after the host was last joined.\n", HOST_DAYS);
+    fprintf(f, "# WindowSmash: the mods kept from a host's room (mods_join/), kept until you delete it (the Mods page's\n"
+               "# profile bar).\n");
     fprintf(f, "host_id = \"%016llx\"\n", (unsigned long long)h->host_id);
     put_string(f, "name", h->name);
     fprintf(f, "last = %lld\nmanifest = \"%016llx\"\n", h->last, (unsigned long long)h->manifest);
@@ -367,6 +370,70 @@ int mod_cache_views(const char *cache, const HostIndex *h, const char *blobs, ch
     return made;
 }
 
+const char *mod_cache_view_dir(const char *cache, uint64_t host_id, char *out, size_t n) {
+    DIR *d = opendir(cache);
+    struct dirent *e;
+    const char *found = NULL;
+    while (d && !found && (e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char p[1400];
+        snprintf(p, sizeof p, "%s/%s", cache, e->d_name);
+        if (view_host(p) == host_id) found = (snprintf(out, n, "%s", p), out);
+    }
+    if (d) closedir(d);
+    return found;
+}
+
+typedef struct ShaSet { uint8_t (*v)[32]; size_t n, cap; } ShaSet;
+static int by_sha(const void *a, const void *b) { return memcmp(a, b, 32); }
+static int sha_add(ShaSet *s, const uint8_t sha[32]) {
+    if (s->n == s->cap) {
+        void *v = realloc(s->v, 32 * (s->cap = s->cap ? s->cap * 2 : 1024));
+        if (!v) return 0;
+        s->v = v;
+    }
+    memcpy(s->v[s->n++], sha, 32);
+    return 1;
+}
+
+uint64_t mod_cache_host_frees(const char *cache, uint64_t host_id) {
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s/.hosts", cache);
+    ShaSet others = {0}, mine = {0};
+    uint64_t *sizes = NULL;
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        char *end = NULL;
+        unsigned long long id = strtoull(e->d_name, &end, 16);
+        if (!id || !end || *end) continue;
+        HostIndex *h = malloc(sizeof *h);
+        if (!h) break;
+        if (host_index_read(cache, id, h)) {
+            if (id == host_id) {
+                sizes = realloc(sizes, sizeof *sizes * (size_t)(h->nfiles ? h->nfiles : 1));
+                for (int i = 0; i < h->nfiles && sizes; i++) { sizes[mine.n] = h->files[i].size; if (!sha_add(&mine, h->files[i].sha)) break; }
+            } else
+                for (int i = 0; i < h->nfiles; i++) if (!sha_add(&others, h->files[i].sha)) break;
+        }
+        host_index_free(h);
+        free(h);
+    }
+    if (d) closedir(d);
+    if (others.n) qsort(others.v, others.n, 32, by_sha);
+    uint64_t bytes = 0;
+    for (size_t i = 0; i < mine.n && sizes; i++) {
+        if (others.n && bsearch(mine.v[i], others.v, others.n, 32, by_sha)) continue;
+        int dup = 0;   /* (a blob it uses twice: once on disk) */
+        for (size_t j = 0; j < i && !dup; j++) dup = !memcmp(mine.v[j], mine.v[i], 32);
+        if (!dup) bytes += sizes[i];
+    }
+    free(others.v);
+    free(mine.v);
+    free(sizes);
+    return bytes;
+}
+
 int mod_cache_delete_host(const char *cache, uint64_t host_id) {
     char dir[1100];
     remove_view(cache, host_id);
@@ -412,26 +479,22 @@ int mod_cache_hosts(const char *cache, HostSummary *out, int most) {
     return n;
 }
 
-typedef struct ShaSet { uint8_t (*v)[32]; size_t n, cap; } ShaSet;
-static int by_sha(const void *a, const void *b) { return memcmp(a, b, 32); }
-
-void mod_cache_tidy(const char *cache, long long now, int days) {
+void mod_cache_tidy(const char *cache, long long now) {
     char blobs[1100], dir[1100];
     snprintf(blobs, sizeof blobs, "%s/.blobs", cache);
     snprintf(dir, sizeof dir, "%s/.hosts", cache);
     ShaSet used = {0};
     DIR *d = opendir(dir);
     struct dirent *e;
-    while (d && (e = readdir(d))) {   /* the hosts: forgotten after `days`, else their files kept */
+    while (d && (e = readdir(d))) {   /* the hosts: kept (their files with them), but one whose index cannot be read */
         char *end = NULL;
         unsigned long long id = strtoull(e->d_name, &end, 16);
         if (!id || !end || *end) continue;
         HostIndex *h = malloc(sizeof *h);
         if (!h) break;
         int read = host_index_read(cache, id, h);
-        if (!read || now - h->last > (long long)days * 86400) {
-            fprintf(stderr, "[mods] %s's room mods: %s; forgotten\n", h->name[0] ? h->name : e->d_name,
-                    read ? "not joined for a month" : "no index");
+        if (!read) {
+            fprintf(stderr, "[mods] %s's room mods: no index; forgotten\n", e->d_name);
             char sub[1400];
             snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
             remove_tree(sub, 0);
@@ -470,9 +533,11 @@ void mod_cache_tidy(const char *cache, long long now, int days) {
 }
 #else
 int mod_cache_delete_host(const char *cache, uint64_t host_id) { (void)cache; (void)host_id; return 0; }
+const char *mod_cache_view_dir(const char *cache, uint64_t host_id, char *out, size_t n) { (void)cache; (void)host_id; (void)out; (void)n; return NULL; }
+uint64_t mod_cache_host_frees(const char *cache, uint64_t host_id) { (void)cache; (void)host_id; return 0; }
 int mod_cache_views(const char *cache, const HostIndex *h, const char *blobs, char *dir_out, size_t dn) { (void)cache; (void)h; (void)blobs; if (dir_out && dn) dir_out[0] = 0; return 0; }
 int mod_cache_hosts(const char *cache, HostSummary *out, int most) { (void)cache; (void)out; (void)most; return 0; }
-void mod_cache_tidy(const char *cache, long long now, int days) { (void)cache; (void)now; (void)days; }
+void mod_cache_tidy(const char *cache, long long now) { (void)cache; (void)now; }
 #endif
 
 /* ---- reconciling ------------------------------------------------------------------------------------ */

@@ -27,26 +27,21 @@ void mod_ascii(const char *s, char *out, unsigned n) {
     out[o] = 0;
 }
 
-static void read_hosts(ModMenu *m) {   /* the hosts whose room mods are kept */
-    char cache[600];
-    m->nhosts = 0;
-    if (m->l->off || !m->l->root[0]) return;
-    mod_cache_dir(m->l->root, cache, sizeof cache);
-    m->nhosts = mod_cache_hosts(cache, m->hosts, MENU_HOSTS);
+static void read_hosts(ModMenu *m) {   /* the host whose room mods this start uses */
     if (!mod_room_chosen(&m->in_use, &m->in_use_mode)) m->in_use = 0;
 }
 
-static int items(const ModMenu *m) { return m->l->n + m->nhosts; }   /* (what can be selected: the mods, then the hosts) */
 static int on_page(const ModMenu *m) { return m->level == 1; }   /* (a page of cards, not the grid) */
-static const HostSummary *host_of(const ModMenu *m) {
-    return on_page(m) && !m->on_button && m->sel >= m->l->n && m->sel < items(m) ? &m->hosts[m->sel - m->l->n] : NULL;
-}
+static const ModProfile *shown_prof(const ModMenu *m) { return m->nprofs ? &m->profs[m->prof] : NULL; }
+/* The profile shown is a host's: nothing of it changes (RO_NOTE said) */
+static int ro(const ModMenu *m) { const ModProfile *p = shown_prof(m); return p && mod_profile_read_only(p); }
 static int pos_of(const ModMenu *m, int item) {   /* its place in the page, -1 none */
     for (int k = 0; k < m->npage; k++) if (m->page[k] == item) return k;
     return -1;
 }
 
 static void say(ModMenu *m, int bad, const char *text);
+static int refuse(ModMenu *m) { if (!ro(m)) return 0; say(m, 1, RO_NOTE); return 1; }
 
 /* A pack: a skin of one fighter in more than one of its own colors (left out ones counted) - an accordion */
 static int several(const ModInfo *x) { return x->fighter[0] && x->fighters == 1 && x->all_colors & (x->all_colors - 1); }
@@ -91,6 +86,7 @@ static void norm_refresh(ModMenu *m) {
         m->norm_fix[i] = (unsigned short)r.fixable, m->norm_warn[i] = (unsigned short)r.warnings;
         mod_report_free(&r);
         if (!m->norm_fix[i] && !m->norm_warn[i]) continue;
+        if (mod_room_plan_has(x, m->l->root)) { m->norm[i] = NORM_HOST; continue; }   /* (its host's plan: nothing to ask) */
         int v = mod_verdict_get(m->l->root, h);
         m->norm[i] = v == VERDICT_FIX ? NORM_FIXED : v == VERDICT_KEEP ? NORM_KEPT : NORM_PENDING;
     }
@@ -121,16 +117,10 @@ static void regroup(ModMenu *m) {
         if (x->conflicts) { snprintf(why, sizeof why, "%s has files %s also has", x->name, x->conflict_with); mark(s, '!', why); }
         if (m->norm[i] == NORM_PENDING) { snprintf(why, sizeof why, "%s: its check has something to choose", x->name); mark(s, '!', why); }
     }
-    for (int k = 0; k < m->nhosts; k++) {   /* (the rooms' mods: in Other, enabled while this start uses them) */
-        if (m->in_use == m->hosts[k].host_id) m->sum[ROSTER_OTHER].on++;
-        else m->sum[ROSTER_OTHER].off++;
-    }
-    m->npage = m->pmods = 0;
+    m->npage = m->pmods = 0;   /* (the hosts' kept mods are profiles of the bar: not in Other) */
     for (int i = 0; i < l->n; i++)
         if (m->tile_of[i] == m->tile) m->page[m->npage++] = i;
     m->pmods = m->npage;
-    if (m->tile == ROSTER_OTHER)
-        for (int k = 0; k < m->nhosts; k++) m->page[m->npage++] = l->n + k;
     m->open = m->open_key[0] ? mod_find(l, m->open_key) : -1;   /* (the open accordion: its mod by key, still a pack of this page) */
     if (m->open >= 0 && (m->tile_of[m->open] != m->tile || !several(&l->mods[m->open]))) m->open = -1;
     if (m->open < 0) m->open_key[0] = 0;
@@ -142,10 +132,28 @@ static void center(ModMenu *m) {   /* the cursor on the selected tile's centre *
     m->cur_y = (float)(m->tile / m->cols) + 0.5f;
 }
 
+/* The bar's list again, the one shown the one want names (NULL: the one shown kept, by its spec), else My mods;
+ * its folder read when it is another one */
+static void profiles_read(ModMenu *m, const char *want) {
+    char spec[160] = "own";
+    if (want) snprintf(spec, sizeof spec, "%s", want);
+    else if (m->nprofs) mod_profile_spec(&m->profs[m->prof], spec, sizeof spec);
+    m->nprofs = m->l->off ? 0 : mod_profiles(m->own_root, m->profs, PROFILES_MAX);
+    int k = m->nprofs ? mod_profile_find(m->profs, m->nprofs, spec) : -1;
+    m->prof = k < 0 ? 0 : k;
+    if (!m->nprofs) return;
+    mod_profile_sum(m->own_root, &m->profs[m->prof]);
+    if (strcmp(m->profs[m->prof].root, m->l->root)) mod_scan(m->l, m->profs[m->prof].root);
+}
+static int bar_rows(const ModMenu *m) { return !on_page(m) && m->nprofs ? 1 : 0; }   /* (the grid's level: the bar, row 0) */
+
 void mod_menu_init(ModMenu *m, ModList *l) {
     memset(m, 0, sizeof *m);
     m->l = l;
     m->cols = 12;
+    snprintf(m->own_root, sizeof m->own_root, "%s", l->root);
+    snprintf(m->host_profile, sizeof m->host_profile, "own");
+    profiles_read(m, NULL);
     read_hosts(m);
     regroup(m);
     m->sel = -1;
@@ -161,7 +169,7 @@ static void select_key(ModMenu *m, const char *key, int pos) {
     if (!on_page(m)) return;
     int i = key && *key ? mod_find(m->l, key) : -1;
     if (i >= 0 && pos_of(m, i) < 0) i = -1;
-    if (i < 0 && m->pmods) i = m->page[pos < 0 ? 0 : pos < m->pmods ? pos : m->pmods - 1];   /* (a mod's card, as before: not a host's) */
+    if (i < 0 && m->pmods) i = m->page[pos < 0 ? 0 : pos < m->pmods ? pos : m->pmods - 1];   /* (a mod's card, as before) */
     m->sel = i;
     m->on_button = i < 0;
     if (i < 0 || i != m->open || m->sel_c < 0 || !(m->l->mods[i].all_colors & 1u << m->sel_c)) m->sel_c = -1;   /* (its color's row, if still there) */
@@ -171,10 +179,10 @@ void mod_menu_reload(ModMenu *m) {
     char key[128] = "", root[512];
     if (m->sel >= 0 && m->sel < m->l->n) snprintf(key, sizeof key, "%s", m->l->mods[m->sel].key);
     snprintf(root, sizeof root, "%s", m->l->root);
-    int at = m->sel, pos = pos_of(m, m->sel), button = m->on_button;
+    int pos = pos_of(m, m->sel), button = m->on_button;
     mod_scan(m->l, root);
     read_hosts(m);
-    if (at >= m->l->n && at < items(m) && on_page(m)) { regroup(m); m->sel = at, m->sel_c = -1; return; }   /* (a host's card: where it was) */
+    profiles_read(m, NULL);   /* (the one shown gone: My mods) */
     select_key(m, key, pos);
     if (button && on_page(m)) m->on_button = 1;
 }
@@ -195,7 +203,7 @@ static int acc_list(const ModInfo *x, int cs[MOD_COLORS]) {
         for (int j = i; j > 0 && row_color(x, cs[j - 1]) > row_color(x, cs[j]); j--) { int t = cs[j]; cs[j] = cs[j - 1]; cs[j - 1] = t; }
     return k;
 }
-#define PAGE_ROWS (MOD_MAX + MENU_HOSTS + 1 + MOD_COLORS)
+#define PAGE_ROWS (MOD_MAX + 1 + MOD_COLORS)
 /* The rows under the colors' row: item (-1 the note, when there are no mods) and its color (-1 a card) */
 static int page_rows(const ModMenu *m, int *item, int *col) {
     int k = 0;
@@ -203,7 +211,7 @@ static int page_rows(const ModMenu *m, int *item, int *col) {
     for (int p = 0; p < m->npage; p++) {
         int i = m->page[p];
         item[k] = i, col[k++] = -1;
-        if (i != m->open || i >= m->l->n) continue;
+        if (i != m->open) continue;
         int cs[MOD_COLORS], n = acc_list(&m->l->mods[i], cs);
         for (int j = 0; j < n; j++) item[k] = i, col[k++] = cs[j];
     }
@@ -226,22 +234,6 @@ static void acc_open(ModMenu *m) {
 }
 static void acc_close(ModMenu *m) { m->open = -1, m->open_key[0] = 0, m->sel_c = -1; }
 
-static void act_delete_host(ModMenu *m) {
-    const HostSummary *h = host_of(m);
-    if (!h) return;
-    char cache[600], name[64], text[160];
-    mod_ascii(h->name, name, sizeof name);
-    mod_cache_dir(m->l->root, cache, sizeof cache);
-    int ok = mod_cache_delete_host(cache, h->host_id), pos = pos_of(m, m->sel);
-    read_hosts(m);
-    regroup(m);
-    m->sel = m->npage ? m->page[pos < m->npage ? pos : m->npage - 1] : -1;
-    m->sel_c = -1;
-    if (m->sel < 0) m->on_button = 1;
-    snprintf(text, sizeof text, ok ? "%s's room mods deleted" : "Cannot delete %s's room mods", name);
-    say(m, !ok, text);
-}
-
 static void say(ModMenu *m, int bad, const char *text) {
     char clean[190];
     mod_ascii(text, clean, sizeof clean);
@@ -257,7 +249,7 @@ static const char *unmovable(const ModInfo *x) {
 
 static void act_toggle(ModMenu *m) {
     ModInfo *x = selected(m);
-    if (!x) return;
+    if (!x || refuse(m)) return;
     char key[128], err[200], text[240];
     snprintf(key, sizeof key, "%s", x->key);
     int on = !x->enabled, pos = pos_of(m, m->sel);
@@ -271,7 +263,7 @@ static void act_toggle(ModMenu *m) {
 
 static void act_share(ModMenu *m) {
     ModInfo *x = selected(m);
-    if (!x) return;
+    if (!x || refuse(m)) return;
     char err[200], text[240];
     int on = x->no_share;
     if (mod_set_shared(m->l, m->sel, on, err, sizeof err)) {
@@ -292,6 +284,167 @@ static void act_delete(ModMenu *m) {
         snprintf(text, sizeof text, "%s deleted", name);
         say(m, 0, text);
     } else { select_key(m, NULL, at); say(m, 1, err); }
+}
+
+/* ---- the profile bar (host-mod-profiles) ------------------------------------------------------ */
+static void to_grid(ModMenu *m) {   /* the grid's level, nothing open (the bar's actions) */
+    m->level = 0, m->sel = -1, m->sel_c = -1, m->on_button = 0;
+    m->open = -1, m->open_key[0] = 0;
+    m->moving = MOVING_NO, m->delta = 0, m->slot_at = -1;
+}
+
+int mod_menu_set_profile(ModMenu *m, int k) {
+    if (k < 0 || k >= m->nprofs || k == m->prof || m->dialog || m->moving) return 0;
+    char spec[160];
+    mod_profile_spec(&m->profs[k], spec, sizeof spec);
+    profiles_read(m, spec);
+    to_grid(m);
+    m->note[0] = 0;
+    regroup(m);
+    return 1;
+}
+
+/* New (a copy of My mods) or Duplicate (of the one shown): the bar on it */
+static void act_prof_copy(ModMenu *m, int dup) {
+    const ModProfile *p = shown_prof(m);
+    if (!p) return;
+    char name[96], from[96], src[1024], err[200], text[300], spec[160];
+    snprintf(from, sizeof from, "%s", dup ? p->name : PROFILE_OWN_NAME);
+    snprintf(src, sizeof src, "%s", dup ? p->root : m->own_root);
+    if (dup) mod_profile_name_copy(m->own_root, p->name, name, sizeof name);
+    else mod_profile_name_new(m->own_root, name, sizeof name);
+    if (!mod_profile_copy(m->own_root, src, name, err, sizeof err)) { say(m, 1, err); return; }
+    snprintf(spec, sizeof spec, "profile:%s", name);
+    profiles_read(m, spec);
+    to_grid(m);
+    m->on_bar = 1;
+    regroup(m);
+    m->profiles_changed++;
+    snprintf(text, sizeof text, "%s made - a copy of %s", name, from);
+    say(m, 0, text);
+}
+
+static void act_prof_rename(ModMenu *m) {
+    const ModProfile *p = shown_prof(m);
+    if (!p || p->kind != PROF_CUSTOM) return;
+    char old[96], err[200], text[300], spec[160];
+    snprintf(old, sizeof old, "%s", p->name);
+    if (!strcmp(old, m->prof_text)) return;   /* (the same name: nothing) */
+    if (!mod_profile_name_check(m->own_root, m->prof_text, old, err, sizeof err) ||
+        !mod_profile_rename(m->own_root, old, m->prof_text, err, sizeof err)) { say(m, 1, err); return; }
+    char was[160];
+    snprintf(was, sizeof was, "profile:%s", old);
+    snprintf(spec, sizeof spec, "profile:%s", m->prof_text);
+    int hosted = !strcmp(m->host_profile, was);
+    if (hosted) snprintf(m->host_profile, sizeof m->host_profile, "%s", spec);   /* (the rooms you host: still it) */
+    profiles_read(m, spec);
+    regroup(m);
+    m->profiles_changed++;
+    snprintf(text, sizeof text, "%s renamed to %s", old, m->prof_text);
+    say(m, 0, text);
+}
+
+static void act_prof_delete(ModMenu *m) {
+    const ModProfile *p = shown_prof(m);
+    if (!p) return;
+    ModProfile was = *p;
+    char err[200], text[300], spec[160];
+    if (!mod_profile_delete(m->own_root, &was, err, sizeof err)) { say(m, 1, err); return; }
+    mod_profile_spec(&was, spec, sizeof spec);
+    int hosted = !strcmp(m->host_profile, spec);
+    if (hosted) snprintf(m->host_profile, sizeof m->host_profile, "own");   /* (the rooms you host: My mods now) */
+    profiles_read(m, "own");
+    to_grid(m);
+    m->on_bar = 1;
+    read_hosts(m);
+    regroup(m);
+    m->profiles_changed++;
+    snprintf(text, sizeof text, hosted ? "%s deleted - the rooms you host use My mods now" : "%s deleted", was.name);
+    say(m, 0, text);
+}
+
+/* Its actions (the question's, the bar's buttons): New, Duplicate, Rename, Delete - its kind's */
+static int prof_acts(const ModProfile *p, int acts[5]) {
+    int n = 0;
+    acts[n++] = PROF_ACT_NEW;
+    acts[n++] = PROF_ACT_DUPLICATE;   /* (of any kind: My mods too) */
+    if (p->kind == PROF_CUSTOM) acts[n++] = PROF_ACT_RENAME;
+    if (p->kind != PROF_OWN) acts[n++] = PROF_ACT_DELETE;
+    return n;
+}
+
+static void prof_act(ModMenu *m, int act) {
+    const ModProfile *p = shown_prof(m);
+    m->dialog = 0, m->dialog_sel = 0;
+    if (!p) return;
+    switch (act) {
+    case PROF_ACT_NEW: act_prof_copy(m, 0); break;
+    case PROF_ACT_DUPLICATE: act_prof_copy(m, 1); break;
+    case PROF_ACT_RENAME:
+        if (p->kind != PROF_CUSTOM) break;
+        snprintf(m->prof_text, sizeof m->prof_text, "%.*s", PROFILE_NAME_MAX, p->name);
+        m->dialog = 5, m->dialog_sel = 1;
+        break;
+    case PROF_ACT_DELETE:
+        if (p->kind == PROF_OWN) { say(m, 1, "My mods cannot be deleted"); break; }
+        m->dialog = 1, m->dialog_sel = 0;   /* (Cancel chosen) */
+        break;
+    }
+}
+
+static int prof_dialog_event(ModMenu *m, int ev) {   /* dialog 6: the bar's actions */
+    switch (ev) {
+    case MENU_UP: case MENU_LEFT: m->dialog_sel = (m->dialog_sel + m->nprof_acts - 1) % m->nprof_acts; break;
+    case MENU_DOWN: case MENU_RIGHT: m->dialog_sel = (m->dialog_sel + 1) % m->nprof_acts; break;
+    case MENU_BACK: m->dialog = 0, m->dialog_sel = 0; break;
+    case MENU_ACCEPT: prof_act(m, m->prof_acts[m->dialog_sel]); break;
+    }
+    return MOD_EV_NONE;
+}
+
+static int rename_event(ModMenu *m, int ev, int c) {   /* dialog 5: the name typed */
+    size_t k = strlen(m->prof_text);
+    switch (ev) {
+    case MENU_CHAR: if (c >= 32 && c < 127 && k < PROFILE_NAME_MAX) m->prof_text[k] = (char)c, m->prof_text[k + 1] = 0; break;
+    case MENU_ERASE: if (k) m->prof_text[k - 1] = 0; break;
+    case MENU_LEFT: case MENU_RIGHT: case MENU_UP: case MENU_DOWN: m->dialog_sel = !m->dialog_sel; break;
+    case MENU_BACK: m->dialog = 0, m->dialog_sel = 0; break;
+    case MENU_ACCEPT:
+        m->dialog = 0;
+        if (m->dialog_sel) act_prof_rename(m);
+        m->dialog_sel = 0;
+        break;
+    }
+    return MOD_EV_NONE;
+}
+
+static int bar_event(ModMenu *m, int ev) {   /* the bar selected (the grid's level) */
+    const ModProfile *p = shown_prof(m);
+    switch (ev) {
+    case MENU_LEFT: mod_menu_set_profile(m, m->prof - 1); break;
+    case MENU_RIGHT: mod_menu_set_profile(m, m->prof + 1); break;
+    case MENU_DOWN: m->on_bar = 0, m->cursor_shown = 1; center(m); break;   /* (the grid, where it was) */
+    case MENU_ACCEPT:
+        if (!p) break;
+        m->nprof_acts = prof_acts(p, m->prof_acts);
+        if (m->nprof_acts < 4) m->prof_acts[m->nprof_acts++] = PROF_ACT_CANCEL;   /* (the question shows 4 at most: B cancels) */
+        m->dialog = 6, m->dialog_sel = 0;
+        break;
+    case MENU_DELETE: if (p) prof_act(m, PROF_ACT_DELETE); break;
+    case MENU_FOLDER: return MOD_EV_OPEN_FOLDER;
+    case MENU_BACK: return MOD_EV_BACK;
+    }
+    return MOD_EV_NONE;
+}
+
+int mod_menu_click_bar(ModMenu *m, int k) {
+    const ModProfile *p = shown_prof(m);
+    if (m->dialog || on_page(m) || !p || k < 0) return MOD_EV_NONE;
+    m->on_bar = 1, m->on_button = 0;
+    if (k < 2) { mod_menu_set_profile(m, m->prof + (k ? 1 : -1)); return MOD_EV_NONE; }
+    int acts[5], n = prof_acts(p, acts);
+    if (k - 2 < n) prof_act(m, acts[k - 2]);
+    return MOD_EV_NONE;
 }
 
 /* ---- placing a skin (mod-slot-overlap-and-split): the move, after asking about each other skin there ---- */
@@ -532,10 +685,20 @@ static int mod_picture(const ModMenu *m, const ModInfo *x, int kind, int dest, c
 void mod_menu_recovery(ModMenu *m, const Recovery *r, const char *dir) {
     m->rec = *r;
     snprintf(m->rec_dir, sizeof m->rec_dir, "%s", dir);
+    if (r->root[0] && strcmp(r->root, m->l->root))   /* (the session loaded a profile: the question over it) */
+        for (int k = 0; k < m->nprofs; k++)
+            if (!strcmp(m->profs[k].root, r->root)) {
+                char spec[160];
+                mod_profile_spec(&m->profs[k], spec, sizeof spec);
+                profiles_read(m, spec);
+                to_grid(m);
+                regroup(m);
+                break;
+            }
     m->nrec_opts = 0;
     int i = r->suspect[0] ? mod_find(m->l, r->suspect) : -1;
-    if (i >= 0 && m->l->mods[i].enabled) m->rec_opts[m->nrec_opts++] = REC_OPT_DISABLE;
-    if (r->failed) m->rec_opts[m->nrec_opts++] = REC_OPT_LAST_GOOD;
+    if (i >= 0 && m->l->mods[i].enabled && !ro(m)) m->rec_opts[m->nrec_opts++] = REC_OPT_DISABLE;   /* (a host's profile: nothing of it changes) */
+    if (r->failed && !ro(m)) m->rec_opts[m->nrec_opts++] = REC_OPT_LAST_GOOD;
     m->rec_opts[m->nrec_opts++] = REC_OPT_NO_MODS;
     m->rec_opts[m->nrec_opts++] = REC_OPT_IGNORE;
     m->dialog = 2;
@@ -608,7 +771,7 @@ static int recovery_choice(ModMenu *m, int ev) {
 /* ---- the colors a mod loads (mod_set_slot_off): A on one of its accordion's rows ----------------- */
 static void act_slot(ModMenu *m, int c) {
     ModInfo *x = selected(m);
-    if (!x || c < 0 || c >= MOD_COLORS || !(x->all_colors & 1u << c)) return;
+    if (!x || c < 0 || c >= MOD_COLORS || !(x->all_colors & 1u << c) || refuse(m)) return;
     int off = !(x->off & 1u << c), first = off && !x->off && mod_has_shared_files(x);
     char err[200], text[240], key[128], who[64];
     if (off && !(x->colors & ~(1u << c))) { say(m, 1, "It is its only color on: disable the mod instead"); return; }
@@ -716,7 +879,7 @@ int mod_menu_normalize(ModMenu *m) {
     m->norm_on = 1;
     regroup(m);
     m->norm_n = m->norm_at = m->norm_review = 0;
-    for (int i = 0; i < m->l->n && m->norm_n < MOD_MAX; i++)
+    for (int i = 0; i < m->l->n && m->norm_n < MOD_MAX && !ro(m); i++)   /* (a host's profile: nothing asked) */
         if (m->l->mods[i].enabled && m->norm[i] == NORM_PENDING) snprintf(m->norm_q[m->norm_n++], sizeof m->norm_q[0], "%s", m->l->mods[i].key);
     if (!m->norm_n) return 0;
     m->norm_summary = m->norm_n > NORM_SUMMARY;
@@ -727,7 +890,7 @@ int mod_menu_normalize(ModMenu *m) {
 static int norm_decide(ModMenu *m, const char *key, int verdict) {
     int i = mod_find(m->l, key);
     char err[200];
-    if (i < 0) return 0;
+    if (i < 0 || refuse(m)) return 0;
     if (!mod_normalize_decide(&m->l->mods[i], m->l->root, verdict, err, sizeof err)) { say(m, 1, err); return 0; }
     return 1;
 }
@@ -813,6 +976,8 @@ static int norm_event(ModMenu *m, int ev) {
 
 static void norm_review(ModMenu *m, const ModInfo *x) {   /* the selected mod's question again */
     int i = (int)(x - m->l->mods);
+    if (m->norm[i] == NORM_HOST) { say(m, 0, "Its host's corrections are used: nothing to choose"); return; }
+    if (refuse(m)) return;
     if (!m->norm_on || m->norm[i] == NORM_NONE) { say(m, 0, m->norm_on ? "Its check found nothing to fix or say" : "No check here"); return; }
     snprintf(m->norm_q[0], sizeof m->norm_q[0], "%s", x->key);
     m->norm_n = 1, m->norm_at = 0, m->norm_review = 1;
@@ -823,6 +988,7 @@ static void norm_review(ModMenu *m, const ModInfo *x) {   /* the selected mod's 
 static void open_tile(ModMenu *m, int tile) {   /* its page, its first mod selected */
     m->tile = tile;
     m->level = 1;
+    m->on_bar = 0;
     m->moving = 0, m->delta = 0, m->slot_at = -1;
     m->sel_c = -1, m->open = -1, m->open_key[0] = 0;   /* (every accordion closed) */
     regroup(m);
@@ -832,19 +998,21 @@ static void open_tile(ModMenu *m, int tile) {   /* its page, its first mod selec
 
 static void step(ModMenu *m, int tile) {   /* the D-pad's: the cursor shown, on its centre */
     m->tile = tile;
-    m->on_button = 0;
+    m->on_button = 0, m->on_bar = 0;
     m->cursor_shown = 1;
     center(m);
 }
 
 static int grid_event(ModMenu *m, int ev) {
     int t = m->tile, cols = m->cols;
+    if (m->on_bar) return bar_event(m, ev);
     switch (ev) {
     case MENU_LEFT: if (!m->on_button) step(m, t > 0 ? t - 1 : t); break;
     case MENU_RIGHT: if (!m->on_button) step(m, t + 1 < ROSTER_TILES ? t + 1 : t); break;
     case MENU_UP:
         if (m->on_button) step(m, t);   /* (back to the grid, where it was) */
         else if (t >= cols) step(m, t - cols);
+        else if (m->nprofs) m->on_bar = 1;   /* (its first row: the profile bar) */
         else step(m, t);
         break;
     case MENU_DOWN:
@@ -883,6 +1051,10 @@ void mod_menu_cursor(ModMenu *m, float ax, float ay, float dt) {
         if (ay < -0.5f) step(m, m->tile);
         return;
     }
+    if (m->on_bar) {   /* (down: back to the grid) */
+        if (ay > 0.5f) step(m, m->tile);
+        return;
+    }
     if (!m->cursor_shown) { center(m); m->cursor_shown = 1; }   /* (after the mouse: from the tile selected) */
     if (mag > 1) ax /= mag, ay /= mag, mag = 1;
     float v = mag * mag * CURSOR_VEL;   /* (the curve: t squared) */
@@ -907,13 +1079,13 @@ void mod_menu_cursor(ModMenu *m, float ax, float ay, float dt) {
 void mod_menu_hover(ModMenu *m, int tile) {
     if (on_page(m) || m->dialog || tile < 0 || tile >= ROSTER_TILES) return;
     m->tile = tile;
-    m->on_button = 0;
+    m->on_button = 0, m->on_bar = 0;
     m->cursor_shown = 0;
 }
 
 int mod_menu_click_tile(ModMenu *m, int tile) {
     if (on_page(m) || m->dialog || tile < 0 || tile >= ROSTER_TILES) return MOD_EV_NONE;
-    m->cursor_shown = 0;
+    m->cursor_shown = 0, m->on_bar = 0;
     open_tile(m, tile);
     return MOD_EV_NONE;
 }
@@ -928,10 +1100,12 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
     if (m->dialog == 2) return recovery_event(m, ev);
     if (m->dialog == 3) return norm_event(m, ev);
     if (m->dialog == 4) return place_event(m, ev);
+    if (m->dialog == 5) return rename_event(m, ev, c);
+    if (m->dialog == 6) return prof_dialog_event(m, ev);
     if (m->dialog) {
         switch (ev) {
         case MENU_LEFT: case MENU_RIGHT: case MENU_UP: case MENU_DOWN: m->dialog_sel = !m->dialog_sel; break;
-        case MENU_ACCEPT: m->dialog = 0; if (m->dialog_sel) { if (host_of(m)) act_delete_host(m); else act_delete(m); } break;
+        case MENU_ACCEPT: m->dialog = 0; if (m->dialog_sel) { if (!on_page(m) && m->on_bar) act_prof_delete(m); else act_delete(m); } break;
         case MENU_BACK: case MENU_DELETE: m->dialog = 0; break;   /* (nothing deleted) */
         }
         return MOD_EV_NONE;
@@ -983,18 +1157,17 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
     }
     case MENU_ACCEPT:
         if (m->on_button) return MOD_EV_OPEN_FOLDER;
-        if (host_of(m)) { say(m, 0, "Used when you join that host's room again (X deletes them)"); break; }
         if (m->sel_c >= 0) act_slot(m, m->sel_c);   /* (its color's row: that color on or off) */
         else act_toggle(m);
         break;
     case MENU_DELETE:
-        if (x || host_of(m)) { m->dialog = 1; m->dialog_sel = 0; }
+        if (x && !refuse(m)) { m->dialog = 1; m->dialog_sel = 0; }
         break;
     case MENU_FOLDER: return MOD_EV_OPEN_FOLDER;
     case MENU_SHARE: act_share(m); break;
     case MENU_REVIEW: if (x) norm_review(m, x); break;
     case MENU_MOVE:
-        if (!x) break;
+        if (!x || refuse(m)) break;
         if (unmovable(x)) { say(m, 1, unmovable(x)); break; }
         m->delta = 0;
         m->note[0] = 0;
@@ -1038,17 +1211,15 @@ int mod_menu_click_row(ModMenu *m, int row, int on_tag) {
     if (m->dialog) return MOD_EV_NONE;
     if (row == mod_menu_button_row(m)) {
         m->moving = 0, m->slot_at = -1;
-        m->on_button = 1;
+        m->on_button = 1, m->on_bar = 0;
         return MOD_EV_OPEN_FOLDER;
     }
-    if (!on_page(m)) return MOD_EV_NONE;   /* (the grid's tiles: mod_menu_click_tile) */
-    int c, item = card_item(m, row, &c);
-    if (item < 0) return MOD_EV_NONE;
-    if (item >= m->l->n) {
-        m->moving = 0, m->delta = 0, m->slot_at = -1, m->on_button = 0;
-        m->sel = item, m->sel_c = -1;
+    if (!on_page(m)) {   /* (the grid's tiles: mod_menu_click_tile; the bar's arrows and buttons: mod_menu_click_bar) */
+        if (row < bar_rows(m)) m->on_bar = 1, m->on_button = 0;
         return MOD_EV_NONE;
     }
+    int c, item = card_item(m, row, &c);
+    if (item < 0) return MOD_EV_NONE;
     if (m->moving && (item != m->sel || c != m->sel_c)) m->moving = 0, m->delta = 0, m->slot_at = -1;   /* (another row: the move left) */
     int again = !m->on_button && m->sel == item && m->sel_c == c;
     m->on_button = 0;
@@ -1063,7 +1234,6 @@ int mod_menu_click_action(ModMenu *m, int k) {
     if (m->dialog || !on_page(m) || k < 0) return MOD_EV_NONE;
     int ev = -1;
     if (m->moving) ev = k == 0 ? MENU_ACCEPT : k == 1 ? MENU_BACK : -1;          /* place it here, cancel */
-    else if (host_of(m)) ev = k == 0 ? MENU_DELETE : -1;                           /* Delete */
     else if (!selected(m)) ev = k == 0 ? MENU_FOLDER : -1;                         /* Open the mods folder */
     else if (m->sel_c >= 0) ev = k == 0 ? MENU_ACCEPT : k == 1 ? MENU_MOVE : k == 2 ? MENU_DELETE : -1;   /* a color's row: On/Off, Move this color, Delete */
     else {
@@ -1077,7 +1247,7 @@ int mod_menu_click_action(ModMenu *m, int k) {
 
 int mod_menu_click_color(ModMenu *m, int c) {
     ModInfo *x = selected(m);
-    if (m->dialog || !x || c < 0 || c >= MOD_COLORS) return MOD_EV_NONE;
+    if (m->dialog || !x || c < 0 || c >= MOD_COLORS || refuse(m)) return MOD_EV_NONE;
     int list[MOD_COLORS];
     if (!dest_list(x, list)) return MOD_EV_NONE;
     if (!m->moving && m->sel_c >= 0) {   /* (a color's row selected: that color alone) */
@@ -1110,7 +1280,7 @@ int mod_menu_accordion(const ModMenu *m) {
 
 /* ---- the rows ------------------------------------------------------------------------------- */
 int mod_menu_rows(const ModMenu *m) {
-    if (!on_page(m)) return 2;   /* (the grid, the button) */
+    if (!on_page(m)) return bar_rows(m) + 2;   /* (the bar, the grid, the button) */
     int item[PAGE_ROWS], col[PAGE_ROWS];
     return colors_rows(m) + page_rows(m, item, col) + 2;
 }
@@ -1118,7 +1288,7 @@ int mod_menu_button_row(const ModMenu *m) { return mod_menu_rows(m) - 1; }
 static int detail_row(const ModMenu *m) { return on_page(m) ? mod_menu_rows(m) - 2 : -1; }
 int mod_menu_selected_row(const ModMenu *m) {
     if (m->on_button) return mod_menu_button_row(m);
-    if (!on_page(m)) return 0;
+    if (!on_page(m)) return m->on_bar && bar_rows(m) ? 0 : bar_rows(m);
     int item[PAGE_ROWS], col[PAGE_ROWS], k = page_rows(m, item, col);
     for (int j = 0; j < k; j++)
         if (item[j] >= 0 && item[j] == m->sel && col[j] == m->sel_c) return colors_rows(m) + j;
@@ -1127,43 +1297,67 @@ int mod_menu_selected_row(const ModMenu *m) {
     return mod_menu_button_row(m);
 }
 
-static void ago(long long last, char *out, size_t n) {
-    long long d = (long long)time(NULL) - last;
+static void ago(long long last, long long now, char *out, size_t n) {
+    long long d = now - last;
     if (d < 3600) snprintf(out, n, "last joined just now");
     else if (d < 86400) snprintf(out, n, "last joined %lld hour%s ago", d / 3600, d / 3600 == 1 ? "" : "s");
     else snprintf(out, n, "last joined %lld day%s ago", d / 86400, d / 86400 == 1 ? "" : "s");
 }
 
-static void host_size(uint64_t b, char *out, size_t n) {
+static void size_text(uint64_t b, char *out, size_t n) {
     if (b >= 1 << 20) snprintf(out, n, "%llu MB", (unsigned long long)((b + (1 << 19)) >> 20));
     else snprintf(out, n, "%llu KB", (unsigned long long)((b + 1023) >> 10));
 }
 
-/* A host's card: as a mod's, its tag Room (or In use) */
-static void host_card(const ModMenu *m, int k, char *v, unsigned n) {
-    const HostSummary *h = &m->hosts[k];
-    char name[64], when[64], size[32];
-    mod_ascii(h->name, name, sizeof name);
-    ago(h->last, when, sizeof when);
-    host_size(h->bytes, size, sizeof size);
-    int used = m->in_use == h->host_id;
-    snprintf(v, n, "\17%c  R\t%s's room mods\t%d mod%s, %s - %s\t%s", h->active ? 'E' : 'D', name, h->active, h->active == 1 ? "" : "s", size, when,
-             used ? "In use" : "Room");
+void mod_profile_summary(const ModProfile *p, char *out, unsigned n) {
+    out[0] = 0;
+    if (p->kind == PROF_NONE) { snprintf(out, n, "Nothing announced or loaded"); return; }
+    if (!p->summed) return;
+    char size[32];
+    size_text(p->total, size, sizeof size);
+    unsigned o = (unsigned)snprintf(out, n, "%d mod%s, %s", p->mods, p->mods == 1 ? "" : "s", size);
+    if (p->gameplay && o < n) snprintf(out + o, n - o, ", %d affect%s gameplay", p->gameplay, p->gameplay == 1 ? "s" : "");
 }
 
-static void host_detail(const ModMenu *m, const char *const keys[7], char *v, unsigned n) {
-    const HostSummary *h = host_of(m);
-    char name[64], when[64], size[32], change[160], use[200];
-    mod_ascii(h->name, name, sizeof name);
-    ago(h->last, when, sizeof when);
-    when[0] = 'L';   /* ("Last joined ...") */
-    host_size(h->bytes, size, sizeof size);
-    snprintf(change, sizeof change, "%d mod%s the host plays with, %d kept from before - %s", h->active, h->active == 1 ? "" : "s", h->mods - h->active, size);
-    if (m->in_use == h->host_id) snprintf(use, sizeof use, "In use this start (%s)", m->in_use_mode == ROOM_OVERLAY ? "overlay: your own skins win" : "mirror");
-    else snprintf(use, sizeof use, "Used when you join %s's room, in place of yours (or under your skins)", name);
-    snprintf(v, n, "\22%s's room mods\t%c\tKept from the rooms of %s you joined: used again there, and only what changes is downloaded. "
-                   "Your own mods are left as they are.\t%s\t%s\t%s\t-Forgotten %d days after you last join that room\t\t%s=Delete",
-             name, h->active ? 'E' : 'D', name, when, change, use, HOST_DAYS, keys[1]);
+void mod_profile_warning(const ModProfile *p, long long now, char *out, unsigned n) {
+    out[0] = 0;
+    if (p->kind != PROF_HOST || !p->last || now - p->last < (long long)HOST_WARN_DAYS * 86400) return;
+    long long days = (now - p->last) / 86400;
+    unsigned o = (unsigned)snprintf(out, n, "%lld days since you joined", days);
+    if (p->summed && p->own && o < n) {
+        char size[32];
+        size_text(p->own, size, sizeof size);
+        snprintf(out + o, n - o, " - deleting frees %s", size);
+    }
+}
+
+/* The profile bar ('\26'), fields with '\t' between them: its kind (O My mods, C a custom one, H a host's),
+ * L read only (else ' '), H the rooms you host use it (else ' '), 1 selected (else 0); its name; what it is;
+ * "k/n" (its place in the list); the line under it (mod_profile_summary, a host's last join and use); the
+ * warning (mod_profile_warning, "" none); its buttons with '|' between them (mod_menu_click_bar's order) */
+static void bar_row(const ModMenu *m, char *v, unsigned n) {
+    const ModProfile *p = shown_prof(m);
+    char name[96], sub[300], warn[160], spec[160], buttons[80] = "";
+    static const char *const ACT[] = {"New", "Duplicate", "Rename", "Delete"};
+    mod_ascii(p->name, name, sizeof name);
+    mod_profile_summary(p, sub, sizeof sub);
+    long long now = (long long)time(NULL);
+    if (p->kind == PROF_HOST) {
+        char when[64];
+        unsigned o = (unsigned)strlen(sub);
+        ago(p->last, now, when, sizeof when);
+        if (o < sizeof sub) o += (unsigned)snprintf(sub + o, sizeof sub - o, "%s%s", o ? " - " : "", when);
+        if (m->in_use == p->host_id && o < sizeof sub)
+            snprintf(sub + o, sizeof sub - o, " - in use this start (%s)", m->in_use_mode == ROOM_OVERLAY ? "overlay" : "mirror");
+    }
+    mod_profile_warning(p, now, warn, sizeof warn);
+    mod_profile_spec(p, spec, sizeof spec);
+    int acts[5], k = prof_acts(p, acts);
+    for (int i = 0; i < k; i++) snprintf(buttons + strlen(buttons), sizeof buttons - strlen(buttons), "%s%s", i ? "|" : "", ACT[acts[i]]);
+    const char *what = p->kind == PROF_OWN ? "Your mods folder" : p->kind == PROF_CUSTOM ? "Your profile" : "Host's mods - read only";
+    snprintf(v, n, "\26%c%c%c%d\t%s\t%s\t%d/%d\t%s\t%s\t%s", p->kind == PROF_OWN ? 'O' : p->kind == PROF_CUSTOM ? 'C' : 'H',
+             mod_profile_read_only(p) ? 'L' : ' ', !strcmp(spec, m->host_profile) ? 'H' : ' ', m->on_bar, name, what, m->prof + 1, m->nprofs,
+             sub, warn, buttons);
 }
 
 /* Where color c of mod x shows: as loaded, the selected one's move under way taken into account (all its
@@ -1435,6 +1629,7 @@ static void detail(const ModMenu *m, const char *const keys[7], char *v, unsigne
         int fx = m->norm_fix[m->sel], wn = m->norm_warn[m->sel];
         if (ns == NORM_PENDING) NOTE("!Check: %d fix%s, %d warning%s - not chosen yet (%s)", fx, fx == 1 ? "" : "es", wn, wn == 1 ? "" : "s", keys[6]);
         else if (ns == NORM_FIXED) NOTE("-Check: fixed (%d fix%s; the fixed files in cache/mods)", fx, fx == 1 ? "" : "es");
+        else if (ns == NORM_HOST) NOTE("-Check: played with its host's corrections");
         else NOTE("-Check: left as it is (%d fix%s not used)", fx, fx == 1 ? "" : "es");
         ModReport r;
         if (mod_report_get(x, m->l->root, mod_content_hash(x, m->l->root), &r)) {
@@ -1458,6 +1653,7 @@ static void detail(const ModMenu *m, const char *const keys[7], char *v, unsigne
                  keys[2], keys[1]);
     else snprintf(acts, sizeof acts, "%s=%s\t%s=Move\t%s=%s\t%s=Delete%s%s%s", keys[0], x->enabled ? "Disable" : "Enable", keys[2], keys[5],
                   x->no_share ? "Share" : "Don't share", keys[1], ns != NORM_NONE ? "\t" : "", ns != NORM_NONE ? keys[6] : "", ns != NORM_NONE ? "=Check" : "");
+    if (ro(m) && !m->moving) snprintf(acts, sizeof acts, "%s", RO_NOTE);   /* (a host's profile: no actions) */
     char preview[1400];
     preview_field(m, x, preview, sizeof preview);
     snprintf(v, n, "\22%s\t%c\t%s\t%s\t%s\t%s\t%s\t%s\t%s", name, x->enabled ? 'E' : 'D', desc, meta, change,
@@ -1477,7 +1673,7 @@ static void grid_row(const ModMenu *m, char *v, unsigned n) {
     else if (!all) snprintf(sub, sizeof sub, "No mods");
     else snprintf(sub, sizeof sub, "%d mod%s, %d enabled", all, all == 1 ? "" : "s", s->on);
     if (s->mark) snprintf(why, sizeof why, "%c%s", s->mark, s->why);
-    unsigned o = (unsigned)snprintf(v, n, "\23%d\t%d\t%.3f\t%.3f\t%d\t%s\t%s\t%s", m->tile, m->on_button, m->cur_x, m->cur_y, m->cursor_shown,
+    unsigned o = (unsigned)snprintf(v, n, "\23%d\t%d\t%.3f\t%.3f\t%d\t%s\t%s\t%s", m->tile, m->on_button || m->on_bar, m->cur_x, m->cur_y, m->cursor_shown,
                                     mod_roster_name(m->tile), sub, why);
     for (int t = 0; t < ROSTER_TILES && o < n; t++) {
         const RosterSum *k = &m->sum[t];
@@ -1568,11 +1764,14 @@ static void colors_row(const ModMenu *m, char *v, unsigned n) {
 void mod_menu_row(const ModMenu *m, int row, const char *const keys[7], char *label, unsigned ln, char *value, unsigned vn) {
     label[0] = value[0] = 0;
     if (row == mod_menu_button_row(m)) { snprintf(label, ln, "Open Mods Folder"); return; }
-    if (!on_page(m)) { if (row == 0) grid_row(m, value, vn); return; }
-    if (row == detail_row(m)) { if (host_of(m)) host_detail(m, keys, value, vn); else detail(m, keys, value, vn); return; }
+    if (!on_page(m)) {
+        if (row < bar_rows(m)) bar_row(m, value, vn);
+        else if (row == bar_rows(m)) grid_row(m, value, vn);
+        return;
+    }
+    if (row == detail_row(m)) { detail(m, keys, value, vn); return; }
     if (row < colors_rows(m)) { colors_row(m, value, vn); return; }
     int c, item = card_item(m, row, &c);
-    if (item >= m->l->n) { host_card(m, item - m->l->n, value, vn); return; }
     if (item >= 0 && c >= 0) { color_row(m, item, c, value, vn); return; }
     if (item >= 0) { card(m, item, value, vn); return; }
     if (row != colors_rows(m)) return;
@@ -1678,9 +1877,27 @@ void mod_menu_dialog_text(const ModMenu *m, char *out, unsigned n) {
         return;
     }
     if (m->dialog == 4) { place_text(m, out, n); return; }
-    if (host_of(m)) {
-        mod_ascii(host_of(m)->name, name, sizeof name);
-        snprintf(out, n, "Delete room mods\tDelete the mods kept from %s's room? They are downloaded again if you join it and agree.\tCancel|Delete", name);
+    const ModProfile *p = shown_prof(m);
+    if (p) mod_ascii(p->name, name, sizeof name);
+    if (m->dialog == 5) { snprintf(out, n, "Rename profile\tName: %s_\tCancel|Rename", m->prof_text); return; }
+    if (m->dialog == 6 && p) {
+        static const char *const ACT[] = {"New", "Duplicate", "Rename", "Delete", "Cancel"};
+        const char *what = p->kind == PROF_OWN ? "New or Duplicate make a profile, a copy of My mods, to change without touching it."
+                         : p->kind == PROF_CUSTOM ? "Your profile: its mods are changed here, My mods stay as they are."
+                         : "The mods kept from this host's room, as the host plays them: read only. Duplicate it to change it.";
+        unsigned o = (unsigned)snprintf(out, n, "%s\t%s\t", name, what);
+        for (int k = 0; k < m->nprof_acts && o < n; k++) o += (unsigned)snprintf(out + o, n - o, "%s%s", k ? "|" : "", ACT[m->prof_acts[k]]);
+        return;
+    }
+    if (!on_page(m) && m->on_bar && p) {
+        char spec[160];
+        mod_profile_spec(p, spec, sizeof spec);
+        const char *hosted = !strcmp(spec, m->host_profile) ? " The rooms you host use it: they use My mods after." : "";
+        if (p->kind == PROF_HOST)
+            snprintf(out, n, "Delete %s's profile\tDelete the mods kept from %s's room? They are downloaded again if you join it and agree.%s\tCancel|Delete",
+                     name, name, hosted);
+        else snprintf(out, n, "Delete profile\tDelete the profile \"%s\" and its files? My mods and your other profiles stay as they are.%s\tCancel|Delete",
+                      name, hosted);
         return;
     }
     mod_ascii(m->sel >= 0 && m->sel < m->l->n ? m->l->mods[m->sel].name : "", name, sizeof name);

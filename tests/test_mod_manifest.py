@@ -214,6 +214,21 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(next(x for x in again['mods'] if x['name'] == 'Garfield')['plan'], garfield['plan'])
         self.assertEqual(garfield['id'], next(x for x in plain['mods'] if x['name'] == 'Garfield')['id'])   # (the id is its files')
 
+    def test_a_hosts_profile_hosted_again_carries_its_hosts_corrections(self):
+        # host-mod-profiles D4: a room's view (mods_join/<host>/) hosted again - the plan in the mod's folder, no verdict here
+        voice = 'sound/bank/fighter_voice/vc_gaogaen_c04'
+        view = self.dir / 'mods_join' / 'Olecci'
+        for f in (voice + '+us_en.nus3audio', 'fighter/gaogaen/model/body/c04/model.numdlb'):
+            p = view / 'Garfield' / f
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(AUDIO)
+        plan = f'1 1 {voice}+us_en.nus3audio {voice}.nus3audio\n3 3 {voice}+us_en.nus3audio {voice}.nus3bank\n'
+        (view / 'Garfield' / '.normalize').write_text(plan)
+        out, _ = self.run_exe('build', view, self.dir / 'manifest.bin')
+        garfield = self.read(out)['mods'][0]
+        self.assertEqual(sorted(garfield['plan']), sorted(plan.splitlines()))
+        self.assertNotIn('.normalize', [p for p, _, _ in garfield['files']])
+
     def test_corrections_that_could_harm_drop_their_mod(self):
         mod = visual(paths=['sound/bank/fighter_voice/vc_lucina_c01.nus3audio'])
         good = '3 3 sound/bank/fighter_voice/vc_lucina_c01.nus3audio sound/bank/fighter_voice/vc_lucina_c01.nus3bank'

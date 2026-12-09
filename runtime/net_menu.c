@@ -15,6 +15,15 @@
 #define DEFAULT_ROOM "smash"
 
 static void copy(char *dst, size_t n, const char *src) { snprintf(dst, n, "%s", src ? src : ""); }
+
+/* host_profile's four forms (mod_profile.h's mod_profile_spec_ok: this page links without it) */
+static int profile_spec_ok(const char *v) {
+    if (!strcmp(v, "own") || !strcmp(v, "none")) return 1;
+    if (!strncmp(v, "profile:", 8)) return v[8] != 0 && v[8] != '.' && !strpbrk(v + 8, "/\\");
+    if (strncmp(v, "host:", 5) || !v[5] || strlen(v + 5) > 16) return 0;
+    for (const char *c = v + 5; *c; c++) if (!isxdigit((unsigned char)*c)) return 0;
+    return strtoull(v + 5, NULL, 16) != 0;
+}
 static int mode_of(const char *v) { return !strcmp(v, "host") ? NET_MODE_HOST : !strcmp(v, "join") ? NET_MODE_JOIN : NET_MODE_LAUNCHER; }
 static const char *mode_name(int m) { return m == NET_MODE_HOST ? "host" : m == NET_MODE_JOIN ? "join" : "launcher"; }
 
@@ -65,6 +74,7 @@ int net_menu_visible(const NetMenu *m, int row) {
     if (is_list(row)) return mode == NET_MODE_JOIN && list_index(m, row) < m->nchoices;
     switch (row) {
     case NROW_ROOM: return mode != NET_MODE_LAUNCHER;
+    case NROW_PROFILE: case NROW_PROFILE_INFO: return mode == NET_MODE_HOST && m->nprofs > 0;
     case NROW_PORT: case NROW_ADDRS: case NROW_ROUTER: case NROW_SIZE_ON: case NROW_SIZE: case NROW_RATE_ON: case NROW_RATE:
         return mode == NET_MODE_HOST;
     case NROW_HOST: case NROW_LAN: case NROW_PAGER: return mode == NET_MODE_JOIN;
@@ -76,7 +86,7 @@ int net_menu_visible(const NetMenu *m, int row) {
 }
 
 int net_menu_selectable(const NetMenu *m, int row) {
-    return net_menu_visible(m, row) && (row == NROW_MODE || row == NROW_NAME || row == NROW_ROOM || row == NROW_PORT || row == NROW_HOST ||
+    return net_menu_visible(m, row) && (row == NROW_MODE || row == NROW_NAME || row == NROW_ROOM || row == NROW_PROFILE || row == NROW_PORT || row == NROW_HOST ||
                                         is_list(row) || row == NROW_PAGER || row == NROW_PLAY || row == NROW_SIZE_ON || row == NROW_RATE_ON ||
                                         (row == NROW_SIZE && m->s.size_limit) || (row == NROW_RATE && m->s.rate_limit));
 }
@@ -88,7 +98,7 @@ int net_menu_text_row(const NetMenu *m) {
 }
 
 const char *net_menu_label(int row) {
-    static const char *const L[NROWS] = {"Connection", "Your name", "Room name", "UDP port", "Host address", "Available rooms",
+    static const char *const L[NROWS] = {"Connection", "Your name", "Room name", "Room mods", "", "UDP port", "Host address", "Available rooms",
                                          [NROW_PAGER] = "Refresh", "This PC", "Router", "Mods size limit", "Max size (GB)",
                                          "Mods speed limit", "Max speed (MB/s)", "Tip", "Mods", "Play"};
     if (is_list(row)) return "Room";
@@ -122,6 +132,14 @@ void net_menu_value(const NetMenu *m, int row, char *out, unsigned n) {
     case NROW_NAME: snprintf(out, n, "\2%s%s", m->s.name, cursor); return;
     case NROW_ROOM: snprintf(out, n, "\2%s%s", m->s.room, cursor); return;
     case NROW_PORT: snprintf(out, n, "%s%s", m->s.port, cursor); return;   /* (< >: a step) */
+    case NROW_PROFILE: snprintf(out, n, "%s", m->nprofs ? m->profs[m->prof].name : ""); return;
+    case NROW_PROFILE_INFO: {   /* (its line: a warning when it has one) */
+        const NetProfile *p = m->nprofs ? &m->profs[m->prof] : NULL;
+        if (!p) snprintf(out, n, "\1");
+        else if (p->warn[0]) snprintf(out, n, "\3%s%s%s", p->sub, p->sub[0] ? " - " : "", p->warn);
+        else snprintf(out, n, "\1%s", p->summed ? p->sub : "...");
+        return;
+    }
     case NROW_HOST:
         if (!m->nchoices) snprintf(out, n, "\2%s%s", m->s.host[0] || row == m->row ? m->s.host : "(type it)", cursor);
         else snprintf(out, n, "%s%s", m->s.host[0] || row == m->row ? m->s.host : "(< > or type)", cursor);
@@ -181,6 +199,11 @@ static void step(NetMenu *m, int dir) {
         break;
     }
     case NROW_PAGER: turn_page(m, dir); break;
+    case NROW_PROFILE:   /* (around: My mods, yours, the hosts', No mods) */
+        if (!m->nprofs) break;
+        m->prof = ((m->prof + dir) % m->nprofs + m->nprofs) % m->nprofs;
+        copy(m->s.host_profile, sizeof m->s.host_profile, m->profs[m->prof].spec);
+        break;
     case NROW_SIZE_ON: m->s.size_limit = !m->s.size_limit; break;
     case NROW_RATE_ON: m->s.rate_limit = !m->s.rate_limit; break;
     case NROW_SIZE: {
@@ -310,6 +333,18 @@ void net_menu_set_self(NetMenu *m, const NetProbe *p) {
     for (int i = 0; i < p->nself && m->nself < NET_SELF; i++) copy(m->self[m->nself++], NET_ADDR, p->self[i]);
     if (p->lan_ip[0] && m->nself < NET_SELF) copy(m->self[m->nself++], NET_ADDR, p->lan_ip);
     if (p->vpn_ip[0] && m->nself < NET_SELF) copy(m->self[m->nself++], NET_ADDR, p->vpn_ip);
+}
+
+void net_menu_set_profiles(NetMenu *m, const NetProfile *v, int n) {
+    m->nprofs = n < 0 ? 0 : n > NET_PROFILES ? NET_PROFILES : n;
+    if (m->nprofs) memcpy(m->profs, v, sizeof *v * (size_t)m->nprofs);
+    m->prof = 0;
+    if (!m->nprofs) return;
+    for (int k = 0; k < m->nprofs; k++)
+        if (!strcmp(m->profs[k].spec, m->s.host_profile)) { m->prof = k; return; }
+    if (strcmp(m->s.host_profile, "own")) fprintf(stderr, "[mods] host profile %s not found; My mods instead\n", m->s.host_profile);
+    copy(m->s.host_profile, sizeof m->s.host_profile, m->profs[0].spec);
+    copy(m->initial.host_profile, sizeof m->initial.host_profile, m->profs[0].spec);
 }
 
 void net_menu_set_found(NetMenu *m, const NetChoice *found, int n) {
@@ -585,6 +620,7 @@ void net_settings_load(NetSettings *s) {
     s->room_mods_rate = ROOM_RATE_DEFAULT;
     s->rate_limit = s->size_limit = 1;
     s->room_mods_size = ROOM_SIZE_DEFAULT;
+    copy(s->host_profile, sizeof s->host_profile, "own");
     FILE *f = fopen(ini_path(), "r");
     if (f) {
         char line[512];
@@ -630,6 +666,10 @@ void net_settings_load(NetSettings *s) {
                 if (end && (*end == 'g' || *end == 'G')) end++;
                 if (end && end != val && !*end && g >= 1 && g <= ROOM_SIZE_MAX) s->room_mods_size = g;
                 else fprintf(stderr, "[netplay] netplay.ini: room_mods_size = %s not understood (gigabytes, as 4G); 4G\n", val);
+            }
+            else if (!strcmp(key, "host_profile")) {
+                if (profile_spec_ok(val)) copy(s->host_profile, sizeof s->host_profile, val);
+                else fprintf(stderr, "[netplay] netplay.ini: host_profile = %s not understood (own | none | profile:<name> | host:<16 hex>); own\n", val);
             }
             else if (!strcmp(key, "recent") && *val && s->nrecent < NET_RECENT) {
                 NetChoice *c = &s->recent[s->nrecent++];
@@ -685,11 +725,14 @@ int net_settings_save(const NetSettings *s) {
                "; room_mods_size: the most your shared mods may take in all, in gigabytes (4G); the mods past it\n"
                ";   (in alphabetical order) are not announced.\n"
                "room_mods_size = %ldG\n"
+               "; host_profile = own | none | profile:<name> | host:<host_id>: the mods you host with - your own (mods/),\n"
+               ";   none, one of your profiles (mods_profiles/<name>), or the mods kept from a host's room (the Mods page's bar).\n"
+               "host_profile = %s\n"
                "; host_id: who you are as a host, to those who keep your mods - random, made once. Delete the line\n"
                ";   for a new one (and do, if you copied this file from another PC).\n",
             s->room_mods == ROOM_MODS_ALWAYS ? "always" : s->room_mods == ROOM_MODS_NEVER ? "never" : "ask",
             s->room_mods_mode == ROOM_MODE_OVERLAY ? "overlay" : "mirror", s->share_mods ? "on" : "off", s->rate_limit ? "on" : "off", rate,
-            s->size_limit ? "on" : "off", s->room_mods_size > 0 ? s->room_mods_size : ROOM_SIZE_DEFAULT);
+            s->size_limit ? "on" : "off", s->room_mods_size > 0 ? s->room_mods_size : ROOM_SIZE_DEFAULT, s->host_profile[0] ? s->host_profile : "own");
     if (s->host_id[0]) fprintf(f, "host_id = %s\n", s->host_id);
     return fclose(f) == 0;
 }

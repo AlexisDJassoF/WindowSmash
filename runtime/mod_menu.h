@@ -20,11 +20,11 @@
  * and the stick, and draws the rows it describes. */
 #pragma once
 #include "mod_cache.h"
+#include "mod_profile.h"
 #include "mod_recovery.h"
 #include "mod_roster.h"
 #include "mod_scan.h"
 
-#define MENU_HOSTS 14   /* the hosts whose room mods are kept (mods/.netplay), listed under the mods: X deletes them */
 #define MENU_MAX_ROWS 256   /* the rows the menu scrolls, at most (an accordion that would pass them does not open) */
 
 enum { MOD_EV_NONE, MOD_EV_BACK, MOD_EV_OPEN_FOLDER,
@@ -33,13 +33,18 @@ enum { REC_OPT_DISABLE, REC_OPT_LAST_GOOD, REC_OPT_NO_MODS, REC_OPT_IGNORE };   
 enum { NORM_OPT_FIX, NORM_OPT_DISABLE, NORM_OPT_KEEP, NORM_OPT_FIX_ALL,           /* the normalizer's: a mod's question */
        NORM_OPT_SUM_FIX, NORM_OPT_SUM_REVIEW, NORM_OPT_SUM_KEEP };                  /* and the summary's, with many to ask */
 #define NORM_SUMMARY 3    /* more mods than this to ask about: one question for them all first */
-enum { NORM_NONE, NORM_PENDING, NORM_FIXED, NORM_KEPT };   /* a mod's check: nothing to say, not chosen yet, fixed, left as it is */
+enum { NORM_NONE, NORM_PENDING, NORM_FIXED, NORM_KEPT,   /* a mod's check: nothing to say, not chosen yet, fixed, left as it is, */
+       NORM_HOST };                                        /* the corrections its host plays it with (a room's mod: never asked) */
 /* The placement's question (mod-slot-overlap-and-split): a skin placed on a color another enabled skin of
  * its fighter loads - leave that color of the other out (or disable it, if it is its only one), swap the
  * two, place it anyway (both there: the overlap's mark), cancel */
 enum { PLACE_OPT_LEAVE_OUT, PLACE_OPT_DISABLE, PLACE_OPT_SWAP, PLACE_OPT_ANYWAY, PLACE_OPT_CANCEL };
 #define PLACE_MAX 8       /* the other skins asked about for one placement, at most */
 enum { MOVING_NO, MOVING_MOD, MOVING_COLOR };   /* ModMenu.moving */
+/* The profile bar's actions (host-mod-profiles): New (a copy of My mods), Duplicate (of the one shown),
+ * Rename, Delete - the ones its kind has - and the actions' question's Cancel */
+enum { PROF_ACT_NEW, PROF_ACT_DUPLICATE, PROF_ACT_RENAME, PROF_ACT_DELETE, PROF_ACT_CANCEL };
+#define RO_NOTE "Duplicate this profile to edit it"   /* a host's profile: what any change says */
 /* The colors row's transitions (mod-slot-overlap-and-split D9), in seconds: a box's slide (ease-out), the
  * chosen color's lift, the landing's flash */
 #define ANIM_SLIDE 0.12f
@@ -69,18 +74,27 @@ typedef struct ModMenu {
     int cursor_shown;         /* 0 while the mouse is used */
     unsigned char tile_of[MOD_MAX];
     RosterSum sum[ROSTER_TILES];
-    int page[MOD_MAX + MENU_HOSTS], npage, pmods;   /* the page's items (the mods first, then hosts: l->n + k), how many mods */
-    int sel;                  /* the mod selected (-1: none); l->n and up: a host's room mods (hosts[sel - l->n]) */
+    int page[MOD_MAX], npage, pmods;   /* the page's items (its mods), how many mods */
+    int sel;                  /* the mod selected (-1: none) */
     int sel_c;                /* its row: -1 its card, else one of its own colors (c of all_colors) in its accordion */
     int open;                 /* the mod whose accordion is open (-1 none); open_key: its key, kept over a reload */
     char open_key[128];
-    HostSummary hosts[MENU_HOSTS];
-    int nhosts;
     uint64_t in_use;          /* the host whose room mods this start uses (SSBU_ROOM_MODS), 0 none */
     int in_use_mode;
     int on_button;            /* Open Mods Folder selected instead */
-    int dialog, dialog_sel;   /* 1 the delete question open (0 Cancel, 1 Delete); 2 the recovery's (an option of rec_opts);
-                               * 3 the normalizer's (an option of norm_opts); 4 the placement's (an option of place_opts) */
+    int dialog, dialog_sel;   /* 1 the delete question open (0 Cancel, 1 Delete: a mod's, or the profile's when on_bar);
+                               * 2 the recovery's (an option of rec_opts); 3 the normalizer's (an option of norm_opts);
+                               * 4 the placement's (an option of place_opts); 5 renaming the profile (0 Cancel, 1 Rename;
+                               * the text typed in prof_text); 6 the profile's actions (an option of prof_acts) */
+    /* the profile bar (host-mod-profiles), above the grid: the profiles, the one shown (its folder is l->root) */
+    ModProfile profs[PROFILES_MAX];
+    int nprofs, prof;
+    int on_bar;               /* the bar selected (the grid's level: up from its first row) */
+    char own_root[512];       /* My mods' folder (mods/): the profiles' are beside it */
+    int prof_acts[5], nprof_acts;
+    char prof_text[PROFILE_NAME_MAX + 1];   /* the rename's text */
+    char host_profile[160];   /* netplay.ini's host_profile (the caller's; a profile renamed or deleted changes it) */
+    int profiles_changed;     /* a profile made, renamed or deleted since the caller last looked (the Network page lists them again) */
     Recovery rec;             /* the recovery's: what happened last time (mod_recovery.h) */
     char rec_dir[1024];       /* (cache/mods: last_good.txt) */
     int rec_opts[4], nrec_opts;
@@ -172,5 +186,17 @@ int mod_menu_click_color(ModMenu *m, int c);
 /* The selected mod's accordion, for the footer's hint: 0 none (one color, moving, a question), 1 closed
  * (right opens it), 2 open (left closes it) */
 int mod_menu_accordion(const ModMenu *m);
+/* The profile bar (level 0, its row 0 - '\26'; mod_menu_row): left/right or its arrows show another profile (the
+ * folder read: the grid, the pages and the checks are of it); A its actions (a question), X deletes it (a question,
+ * Cancel chosen). A click on it: k 0 the left arrow, 1 the right one, 2.. its buttons in the order the row names
+ * them. A host's profile is read only: changing a mod of it says RO_NOTE. */
+int mod_menu_click_bar(ModMenu *m, int k);
+/* The profile shown: v's index (the folder read again); 1 changed */
+int mod_menu_set_profile(ModMenu *m, int k);
+/* The bar's profile's detail line, as the Network page's Room mods row says it too: "12 mods, 340 MB, 2 affect
+ * gameplay"; the warning (a host's not joined for HOST_WARN_DAYS: "41 days since you joined - deleting frees 120 MB"),
+ * "" none */
+void mod_profile_summary(const ModProfile *p, char *out, unsigned n);
+void mod_profile_warning(const ModProfile *p, long long now, char *out, unsigned n);
 /* text as the overlay's font draws it (printable ASCII: accented letters without their accents) */
 void mod_ascii(const char *text, char *out, unsigned n);
