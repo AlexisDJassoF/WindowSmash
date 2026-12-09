@@ -169,14 +169,37 @@ class ModArcTests(unittest.TestCase):
         self.assertIsNone(check, log)
 
     def test_first_mod_wins(self):
-        path = SHARED.format(0)
+        path = TEXTURE.format(0)   # (a file not of a mesh: file by file - a mesh, one mod per folder)
         if not self.arc.locate(path):
-            self.skipTest('no Mario c00 model')
+            self.skipTest('no Mario c00 texture')
         self.put('A_Mario', path, b'a' * 500)
         self.put('B_Mario', path, b'b' * 700)
         check, log = self.build()
         self.assertEqual(check.get(path), b'a' * 500)
         self.assertIn("[mods] B_Mario: " + path + " is A_Mario's", log)
+
+    def test_one_mod_per_model_folder(self):
+        mesh, tex = SHARED.format(0), TEXTURE.format(0)
+        mat = 'fighter/mario/model/body/c00/model.numatb'
+        if not self.arc.locate(mesh) or not self.arc.locate(tex):
+            self.skipTest('no Mario c00 model')
+        self.put('A_Mario', mesh, b'a' * 500)               # (a mesh: the folder its)
+        self.put('B_Mario', mesh, b'b' * 700)               # (a mesh too: nothing of it goes in that folder)
+        self.put('B_Mario', tex, b'B' * 300)
+        has_mat = bool(self.arc.locate(mat))
+        if has_mat:
+            self.put('B_Mario', mat, b'M' * 400)
+        self.put('C_Recolor', tex, b'c' * 300)              # (no mesh: its texture still goes in)
+        check, log = self.build()
+        self.assertIsNotNone(check, log)
+        self.assertEqual(check.get(mesh), b'a' * 500, log)
+        self.assertEqual(check.get(tex), b'c' * 300, log)
+        if has_mat:
+            self.assertEqual(check.get(mat), self.arc.get(mat), log)
+        self.assertIn("[mods] B_Mario: fighter/mario/model/body/c00 left out - its model is A_Mario's", log)
+        self.assertEqual(log.count('B_Mario: fighter/mario/model/body/c00 left out'), 1, log)
+        for p in self.existing(SHARED, range(1, 8)):         # (the other colors: the game's)
+            self.assertEqual(check.get(p), self.arc.get(p), p)
 
     def test_color_move_from_folder_name(self):
         src, dst = SHARED.format(0), SHARED.format(2)

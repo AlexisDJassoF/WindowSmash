@@ -1616,6 +1616,65 @@ static void one_slot_eff_dir(const char *dest, char *dir, size_t n) {
     else snprintf(dir, n, "fighter/%.*s/c%d", (int)fl, f, c);
 }
 
+/* A model's folder (fighter/<f>/model/<part>/<color>/) whose mesh (model.numdlb or model.numshb) a mod
+ * brings: its length in dest, 0 for another file */
+static size_t mesh_folder(const char *dest) {
+    if (strncmp(dest, "fighter/", 8) || !strstr(dest, "/model/")) return 0;
+    const char *base = strrchr(dest, '/');
+    if (!base || (strcmp(base + 1, "model.numdlb") && strcmp(base + 1, "model.numshb"))) return 0;
+    return (size_t)(base - dest);
+}
+
+/* One mod per model folder: a mesh, its materials and its textures go together, and one mod's mesh with
+ * another's materials comes out black or not at all. The first mod (in order) that brings a mesh for a
+ * folder has it; another that brings a mesh there too puts nothing in it. A mod with no mesh there (its
+ * textures only, a recolor) still goes in file by file. v in mod order; the files kept, in order: their count */
+static int model_folders_once(ModArcFile *v, int n) {
+    typedef struct { const char *dest; size_t len; const char *mod; int owner, said; } Mesh;
+    Mesh *mesh = NULL;
+    int nmesh = 0;
+    for (int i = 0; i < n; i++) {   /* (each mod's mesh folders, once; owner: the folder's first) */
+        size_t len = mesh_folder(v[i].dest);
+        if (!len) continue;
+        int mine = 0, first = 1;
+        for (int k = 0; k < nmesh; k++) {
+            if (mesh[k].len != len || strncmp(mesh[k].dest, v[i].dest, len)) continue;
+            first = 0;
+            mine |= !strcmp(mesh[k].mod, v[i].mod);
+        }
+        if (mine) continue;
+        Mesh *q = realloc(mesh, sizeof *q * (size_t)(nmesh + 1));
+        if (!q) break;
+        mesh = q;
+        mesh[nmesh++] = (Mesh){v[i].dest, len, v[i].mod, first, 0};
+    }
+    unsigned char *drop = nmesh ? calloc((size_t)n, 1) : NULL;
+    for (int i = 0; drop && i < n; i++) {
+        if (strncmp(v[i].dest, "fighter/", 8)) continue;
+        const char *slash = strrchr(v[i].dest, '/');
+        size_t len = (size_t)(slash - v[i].dest);
+        int owner = -1, loser = -1;   /* (the folder's owner; this mod's mesh there, not the owner's) */
+        for (int k = 0; k < nmesh; k++) {
+            if (mesh[k].len != len || strncmp(mesh[k].dest, v[i].dest, len)) continue;
+            if (mesh[k].owner) owner = k;
+            else if (!strcmp(mesh[k].mod, v[i].mod)) loser = k;
+        }
+        if (owner < 0 || loser < 0) continue;
+        drop[i] = 1;
+        if (!mesh[loser].said++)
+            fprintf(stderr, "[mods] %s: %.*s left out - its model is %s's (that mod comes first; one mod per model folder)\n",
+                    v[i].mod, (int)len, v[i].dest, mesh[owner].mod);
+    }
+    int w = 0;
+    for (int i = 0; i < n; i++) {
+        if (drop && drop[i]) { free(v[i].dest); free(v[i].src); free(v[i].mod); free(v[i].dir); continue; }
+        v[w++] = v[i];
+    }
+    free(drop);
+    free(mesh);
+    return w;
+}
+
 int mod_load_list(const ModList *l, ModArcFile **out) {
     *out = NULL;
     int n = 0, cap = 0;
@@ -1745,6 +1804,7 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
         for (int x = 0; x < nnf; x++) free(nf[x].path), free(nf[x].dir);
         free(nf);
     }
+    n = model_folders_once(v, n);
     /* each path once: the first mod in order (a stable pass: the list is in mod order) */
     int w = 0;
     for (int i = 0; i < n; i++) {
