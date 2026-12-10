@@ -31,7 +31,7 @@ typedef uint64_t u64;
 #define RAW_BLOCK (128u * 1024)
 #define LOW40 ((1ull << 40) - 1)
 #define CACHE_MAGIC "SSBUMODS"
-#define CACHE_VERSION 29  /* (raise it when the table this builds changes; 2: every region of a regional file; 3: sound pairs; 4: models needing new files; 6: new FileData; 7: on, not for sounds; 9: voices on, cheers out; 10: params of another version; 11: last file stays last; 12: new files; 13: their flags; 14: their folder's FileData moved; 15: laid out in index order; 16: in the order the game reads them; 17: a slot something reads is not taken; 18: own files where they are; 19: their voices not regional; 20: bank IDs the game's; 21: their BINF the game's; 22: each color whole; 23: a body by its bones; 24: regional files kept whole on replace and reshare; 25: native one-slot effects and trails patched and indexed in search table; 26: cross-body slot cloning for Inkling; 27: auto .numshexb repair/synthesis, 0-mesh hiding, unlisted .nutexb registration, missing tex/mat fallbacks; 28: fix numshexb AllData name offset 0x60, MeshObject bsphere offset +0x5c, and hdr_tot validation; 29: .numshexb checked by count and names only, its spheres around its meshes, SSBU_MODS_REPAIR switches) */
+#define CACHE_VERSION 30  /* (raise it when the table this builds changes; 2: every region of a regional file; 3: sound pairs; 4: models needing new files; 6: new FileData; 7: on, not for sounds; 9: voices on, cheers out; 10: params of another version; 11: last file stays last; 12: new files; 13: their flags; 14: their folder's FileData moved; 15: laid out in index order; 16: in the order the game reads them; 17: a slot something reads is not taken; 18: own files where they are; 19: their voices not regional; 20: bank IDs the game's; 21: their BINF the game's; 22: each color whole; 23: a body by its bones; 24: regional files kept whole on replace and reshare; 25: native one-slot effects and trails patched and indexed in search table; 26: cross-body slot cloning for Inkling; 27: auto .numshexb repair/synthesis, 0-mesh hiding, unlisted .nutexb registration, missing tex/mat fallbacks; 28: fix numshexb AllData name offset 0x60, MeshObject bsphere offset +0x5c, and hdr_tot validation; 29: .numshexb checked by count and names only, its spheres around its meshes, SSBU_MODS_REPAIR switches; 30: the fighters' names per color, msg_name and ui_chara_db made in cache/mods/names) */
 
 int mod_arc_from_cache;
 
@@ -3112,11 +3112,28 @@ static int game_table(const ModArcIO *io) {
     return 1;
 }
 
+/* A regional path as ARCropolis names it ("ui/message/msg_name+us_en.msbt"): the path without it into
+ * base, the region's number (data.arc's order: 1 jp_ja, 2 us_en...); -1 not one */
+static int region_path(const char *path, char *base, size_t n) {
+    static const char *const R[] = {"", "jp_ja", "us_en", "us_fr", "us_es", "eu_en", "eu_fr", "eu_es", "eu_de", "eu_nl", "eu_it", "eu_ru", "kr_ko", "zh_cn", "zh_tw"};
+    const char *slash = strrchr(path, '/'), *plus = strrchr(path, '+'), *dot = strrchr(path, '.');
+    if (!plus || (slash && plus < slash) || !dot || dot < plus) return -1;
+    for (int r = 1; r < (int)(sizeof R / sizeof *R); r++)
+        if (strlen(R[r]) == (size_t)(dot - plus - 1) && !strncmp(plus + 1, R[r], (size_t)(dot - plus - 1))) {
+            snprintf(base, n, "%.*s%s", (int)(plus - path), path, dot);
+            return r;
+        }
+    return -1;
+}
+
 void *mod_arc_read_path(const ModArcIO *io, const char *path, uint64_t *size) {
     *size = 0;
     if (!game_table(io)) return NULL;
     Table *T = &game.T;
     long long pi = path_index(T, path);
+    char base[512];
+    int region = pi < 0 ? region_path(path, base, sizeof base) : -1;   /* (msg_name+us_en.msbt: that region's) */
+    if (region >= 0) pi = path_index(T, base);
     if (pi < 0 || (u64)pi >= T->paths.count) return NULL;
     u32 ii = (u32)(rd64(E(T, paths, pi)) >> 40);
     if (ii >= T->info_indices.count) return NULL;
@@ -3125,7 +3142,8 @@ void *mod_arc_read_path(const ModArcIO *io, const char *path, uint64_t *size) {
     Where w = {0};
     u32 x = rd32(E(T, infos, info) + 8), nr = rd32(E(T, infos, info) + 12) & 0x8000 ? T->regions : 1;
     int have = 0;
-    for (u32 r = 0; r < nr && !have; r++)   /* (a regional one: the first region with bytes; region 0 is often a placeholder) */
+    if (region >= 0 && nr > 1) have = (u32)region < nr && data_where(T, game.file_section, x + (u32)region, &w) && w.stored;
+    for (u32 r = 0; r < nr && !have && (region < 0 || nr == 1); r++)   /* (a regional one: the first region with bytes; region 0 is often a placeholder) */
         have = data_where(T, game.file_section, x + r, &w) && (w.stored || nr == 1);
     if (!have) return NULL;
     u8 *out = read_original(io, &w);

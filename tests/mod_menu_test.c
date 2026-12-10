@@ -1,6 +1,6 @@
 /* runtime/mod_menu.c and mod_scan.c without a window: tests/test_mod_menu.py builds this with them.
  *   mod_menu_test <mods folder> <script>   one letter each: u d l r a b (up down left right accept back),
- *                                          x (delete: the west button), y (open the folder), v (the check: Select), z (move: the
+ *                                          x (delete: the west button), y (open the folder), v (the check: Select), n (a color's name: R3), o (Start), z (move: the
  *                                          right trigger), h (share or not: the left trigger), R (the folder read again);
  *                                          and for the grid, each ended by ';': C<cols> (the view's columns),
  *                                          S<ax>,<ay>,<frames> (the stick, frames of 1/60 s), W<x>,<y>,<deadzone>,<frames>
@@ -9,7 +9,7 @@
  *                                          A<k> (a click on the detail's k-th action), P<c> (a click on a page's color c),
  *                                          t<ms> (that much time passes: the colors row's transitions);
  *                                          the profile bar (host-mod-profiles): B<k> (a click on it: 0 1 its arrows, 2.. its
- *                                          buttons), p<k> (the k-th profile shown), c<text> (typed), e (Backspace).
+ *                                          buttons), p<k> (the k-th profile shown), c<text> (typed), e (Backspace), Q<k> (a click on the on-screen keyboard's key k).
  *   TEST_HOST_PROFILE=<spec>              netplay.ini's host_profile, as the caller gives it.
  *   mod_menu_test --roster                 the tiles: "tile<N>=<name>:<internal names>:<portrait>", a line each.
  *   mod_menu_test --load <mods folder>     what the game would load: "load=<path as loaded>:<mod>", a line each.
@@ -123,6 +123,8 @@ int main(int argc, char **argv) {
         case 'z': ev = MENU_MOVE; break;
         case 'h': ev = MENU_SHARE; break;
         case 'v': ev = MENU_REVIEW; break;
+        case 'n': ev = MENU_NAME; break;   /* (R3: a color's name) */
+        case 'o': ev = MENU_START; break;
         case 'e': ev = MENU_ERASE; break;
         case 'R': mod_menu_reload(&m); continue;
         case 'c': {   /* (text typed, up to ';') */
@@ -130,7 +132,7 @@ int main(int argc, char **argv) {
             if (!*p) p--;
             continue;
         }
-        case 'C': case 'S': case 'W': case 'H': case 'K': case 'k': case 'T': case 'A': case 'P': case 't': case 'B': case 'p': {
+        case 'C': case 'S': case 'W': case 'H': case 'K': case 'k': case 'T': case 'A': case 'P': case 't': case 'B': case 'p': case 'Q': {
             char cmd = *p, arg[64];
             const char *end = strchr(p + 1, ';');
             if (!end) end = p + strlen(p);
@@ -152,6 +154,7 @@ int main(int argc, char **argv) {
             else if (cmd == 't') mod_menu_tick(&m, (float)v[0] / 1000);
             else if (cmd == 'B') folder += mod_menu_click_bar(&m, (int)v[0]) == MOD_EV_OPEN_FOLDER;
             else if (cmd == 'p') mod_menu_set_profile(&m, (int)v[0]);
+            else if (cmd == 'Q') mod_menu_click_key(&m, (int)v[0]);
             else mod_menu_click_tile(&m, mod_roster_tile(arg));
             p = *end ? end : end - 1;
             continue;
@@ -190,7 +193,13 @@ int main(int argc, char **argv) {
     char warn[200];
     mod_gameplay_warning(&l, warn, sizeof warn);
     printf("gameplay=%s\n", warn);
-    const char *keys[7] = {"A", "X", "RT", "Y", "B", "LT", "View"};
+    const char *keys[8] = {"A", "X", "RT", "Y", "B", "LT", "View", "RS"};
+    char kb[400];
+    int kb_sel = mod_menu_keyboard(&m, kb, sizeof kb);
+    if (kb_sel >= 0) {
+        for (char *p = kb; *p; p++) if (*p == '\n') *p = '/';
+        printf("keyboard=%d %s\n", kb_sel, kb);
+    }
     for (int r = 0; r < mod_menu_rows(&m); r++) {
         char label[64], value[4096];
         mod_menu_row(&m, r, keys, label, sizeof label, value, sizeof value);

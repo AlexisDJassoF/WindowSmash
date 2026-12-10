@@ -13,6 +13,7 @@
 
 #define MOD_MAX 240               /* (the menu scrolls 256 rows at most: the cards, the detail, the button) */
 #define MOD_COLORS 8              /* c00..c07: the colors every fighter has */
+#define MOD_SLOT_NAME_MAX 32      /* a color's name you give it, in bytes */
 
 enum { MK_MODEL = 1, MK_PORTRAIT = 2, MK_VOICE = 4, MK_EFFECT = 8, MK_OTHER = 16 };   /* the kinds of its files */
 
@@ -36,6 +37,9 @@ typedef struct ModInfo {
     int gameplay;                 /* a file outside the visual paths: it can change how the game plays */
     int files;                    /* its data files (info.toml, preview.png, config.json... not counted) */
     signed char to[MOD_COLORS];   /* where each of its colors goes (-1: where it is) */
+    /* the name you gave each of its own colors (windowsmash.toml's <f>.c0X.name; mod-per-slot-names): over
+     * the one its name files give it, or the game's; by its own color, so it goes where the color goes. "" none */
+    char slot_name[MOD_COLORS][MOD_SLOT_NAME_MAX + 1];
     int from_name;                /* the move comes from the folder's name (-c0Y), not windowsmash.toml */
     int conflicts;                /* its files that a mod before it replaces too (only enabled mods) */
     char conflict_with[96];       /* the first such mod's name */
@@ -132,6 +136,11 @@ int mod_set_shared(ModList *l, int i, int on, char *err, size_t n);
 int mod_slots_save(const ModList *l);    /* windowsmash.toml from the list: 1 written */
 /* Color c of the mod (one its paths are in) left out (off) or taken back; saved in windowsmash.toml */
 int mod_set_slot_off(ModList *l, int i, int c, int off, char *err, size_t n);
+/* The name of its own color c (one of its skins) as you give it ("" or only spaces: none, its own or the
+ * game's again), its spaces at the ends taken off; saved in windowsmash.toml (<f>.c0X.name) */
+int mod_set_slot_name(ModList *l, int i, int c, const char *name, char *err, size_t n);
+/* A UTF-8 text cut to fit: a character cut in two at its end left out */
+void mod_utf8_whole(char *s);
 /* Whether path, one of the mod's, does not load because of the colors left out: one of an off color, or
  * of its fighter but of no color (it would change the colors left out too) while any color is off */
 int mod_path_off(const ModInfo *m, const char *path);

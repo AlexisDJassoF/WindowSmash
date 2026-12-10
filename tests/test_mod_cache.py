@@ -40,7 +40,7 @@ class CacheTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='mod-cache-test-')
         cls.exe = Path(cls.temp.name) / 'mod_cache_test'
         srcs = ['tests/mod_cache_test.c', 'runtime/mod_cache.c', 'runtime/mod_fetch.c', 'runtime/mod_sync.c', 'runtime/mod_zip.c',
-                'runtime/mod_manifest.c', 'runtime/mod_sha256.c', 'runtime/mod_scan.c', 'runtime/mod_normalize.c']
+                'runtime/mod_manifest.c', 'runtime/mod_sha256.c', 'runtime/mod_scan.c', 'runtime/mod_names.c', 'runtime/mod_normalize.c']
         r = subprocess.run([CC, '-O1', '-g', '-w', '-D_GNU_SOURCE', '-pthread', '-I', str(ROOT / 'runtime'), *[str(ROOT / s) for s in srcs],
                             '-o', str(cls.exe)], capture_output=True, text=True)
         if r.returncode:

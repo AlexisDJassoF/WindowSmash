@@ -870,6 +870,9 @@ static void stick_test(float x, float y, float w, float h, const int dzs[2], con
 /* fields: the kind (0 Xbox, 1 PlayStation, 2 Nintendo), the control lit (or -1), listening, the left and
  * right sticks' dead zones, the sticks "lx,ly,rx,ry", each control's tag ("," between), the line under
  * the picture, 1 for the sticks' test instead */
+static const PadView *preview_view;
+static const InputDisplaySettings *preview_settings;
+static void input_preview(float x, float y, float w, float h);
 static void pad_picture(float x, float y, float w, float h, const char *fields) {
     char buf[512];
     snprintf(buf, sizeof buf, "%s", fields);
@@ -898,6 +901,12 @@ static void pad_picture(float x, float y, float w, float h, const char *fields) 
         t = comma;
     }
     rbox_edge(x, y, w, h, 6, 1, M_ROW_EDGE, RGBA(20, 21, 25, 255));
+    if (preview_view && preview_settings) {   /* the input display's page: its preview instead of the pad */
+        input_preview(x, y, w, h - 50);
+        char cut[160];
+        text_c(x + w / 2, y + h - 34, 1, 0, RGBA(206, 210, 220, 255), fit(f[7], w - 24, cut, sizeof cut));
+        return;
+    }
     if (test) {   /* the sticks' test instead of the pad */
         stick_test(x, y, w, h - 50, dzs, axes, game, fix, flash);
         char cut[160];
@@ -1628,6 +1637,45 @@ void overlay_menu_dialog(const char *text, int selected) {
     dialog_sel = selected;   /* (its buttons' places stay until it is drawn again: the clicks of the frame after) */
 }
 void overlay_menu_dialog_rects(float r[16]) { memcpy(r, dialog_rects, sizeof dialog_rects); }
+static char kb_rows[400];
+static int kb_on, kb_sel, kb_n;
+static float kb_rects[4 * 48];
+void overlay_menu_keyboard(const char *rows, int sel) {
+    kb_on = rows != NULL;
+    if (rows) snprintf(kb_rows, sizeof kb_rows, "%s", rows);
+    kb_sel = sel;
+}
+int overlay_menu_keyboard_rects(float r[4 * 48]) { memcpy(r, kb_rects, sizeof kb_rects); return kb_n; }
+
+/* The keyboard's keys from (x, y), w wide: each row's keys as wide as they fit (4 * 48 at most); its height */
+enum { KB_KEY_H = 40, KB_GAP = 6 };
+static float keyboard(float x, float y, float w, int draw) {
+    char buf[400];
+    snprintf(buf, sizeof buf, "%s", kb_rows);
+    int k = 0, rows = 0;
+    if (draw) kb_n = 0;
+    for (char *row = buf, *nrow; row && *row; row = nrow, rows++) {
+        nrow = strchr(row, '\n');
+        if (nrow) *nrow++ = 0;
+        int nk = 1;
+        for (const char *p = row; *p; p++) nk += *p == '|';
+        float kw = (w - (nk - 1) * KB_GAP) / nk, ky = y + rows * (KB_KEY_H + KB_GAP);
+        int i = 0;
+        for (char *key = row, *next; key; key = next, i++, k++) {
+            next = strchr(key, '|');
+            if (next) *next++ = 0;
+            if (!draw || k >= 48) continue;
+            float kx = x + i * (kw + KB_GAP);
+            int sel = k == kb_sel;
+            if (sel) rbox_edge(kx - 2, ky - 2, kw + 4, KB_KEY_H + 4, 6, 3, M_GREEN, RGBA(44, 46, 52, 255));
+            else rbox_edge(kx, ky, kw, KB_KEY_H, 5, 1, RGBA(90, 94, 104, 255), RGBA(32, 34, 39, 255));
+            text_ex(kx + (kw - text_w(key, 1, 1)) / 2, ky + (KB_KEY_H - CELL_H) / 2, 1, 1, M_TEXT, M_TEXT, sel ? 120 : 0, key);
+            kb_rects[k * 4] = kx, kb_rects[k * 4 + 1] = ky, kb_rects[k * 4 + 2] = kw, kb_rects[k * 4 + 3] = KB_KEY_H;
+            kb_n = k + 1;
+        }
+    }
+    return rows ? rows * (KB_KEY_H + KB_GAP) - KB_GAP : 0;
+}
 
 static void dialog(float W, float H) {
     char buf[1400];
@@ -1653,7 +1701,8 @@ static void dialog(float W, float H) {
     int nl = q ? wrap(q, dw - 64, 1, ls, ll, 6) : 0;
     float bh = stack ? 44 : 48, gap = stack ? 10 : 24;
     float buttons_h = stack ? nb * bh + (nb - 1) * gap : bh;
-    float dh = 64 + nl * (CELL_H + 6) + 30 + buttons_h + 24, dx = floorf((W - dw) / 2), dy = floorf((H - dh) / 2);
+    float kb_h = kb_on ? keyboard(0, 0, dw - 64, 0) + 20 : 0;   /* (the on-screen keyboard, under the text) */
+    float dh = 64 + nl * (CELL_H + 6) + kb_h + 30 + buttons_h + 24, dx = floorf((W - dw) / 2), dy = floorf((H - dh) / 2);
     soft(dx + 8, dy + 10, dw - 16, dh - 8, 24, RGBA(0, 0, 0, 140));
     rbox_edge(dx, dy, dw, dh, 8, 2, M_PANEL_EDGE, M_PANEL);
     int over = buf[0] == '\1';   /* (the placement's question: the overlap's icon) */
@@ -1667,6 +1716,8 @@ static void dialog(float W, float H) {
         text_ex(dx + 32, cy, 1, 0, M_TEXT, M_TEXT, 0, one);
         cy += CELL_H + 6;
     }
+    if (kb_on) keyboard(dx + 32, cy + 12, dw - 64, 1);
+    else kb_n = 0;
     memset(dialog_rects, 0, sizeof dialog_rects);
     float bw = stack ? dw - 64 : 180, by0 = dy + dh - 24 - buttons_h, bx0 = stack ? dx + 32 : dx + dw - 32 - 2 * bw - gap;
     for (int b = 0; b < nb; b++) {
@@ -2124,6 +2175,183 @@ void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const 
     if (dialog_on) dialog(W, H);
     if (room_on) room(W, H);
     *value_x = vx;
+}
+
+/* ---- the input display (gpu_input_display.h): player 1's sticks, buttons and triggers over the game ----
+ * A panel H px tall: a line naming the pad; the two sticks, each a circle of its travel with the dead zone a
+ * ring, the pad's own position (white) and the game's (green), their trails, their percentages; then the
+ * console's buttons (lit: the game gets them) and the triggers as bars with the threshold marked. Its
+ * opacity scales every vertex's alpha once it is built. */
+enum { IB_A, IB_B, IB_X, IB_Y, IB_LS, IB_RS, IB_L, IB_R, IB_ZL, IB_ZR, IB_PLUS, IB_MINUS, IB_LEFT, IB_UP, IB_RIGHT, IB_DOWN };
+#define ID_AMBER RGBA(240, 186, 60, 255)
+
+typedef struct WidgetGeo { float pad, ts, line, pct, r, gap, bw; } WidgetGeo;
+
+static WidgetGeo widget_geo(float H, const InputDisplaySettings *s) {
+    WidgetGeo g;
+    g.pad = H * 0.06f;
+    g.ts = H / 300 < 0.45f ? 0.45f : H / 300 > 1 ? 1 : H / 300;
+    g.line = CELL_H * g.ts;
+    g.pct = s->percent && (s->raw || s->game) ? g.line : 0;
+    g.gap = g.pad * 0.5f;
+    g.r = (H - 2 * g.pad - g.line - g.gap - g.pct) / 2;
+    if (g.r < 4) g.r = 4;
+    g.bw = s->buttons ? H * 0.95f : 0;
+    return g;
+}
+
+static float widget_width(float H, const PadView *v, const InputDisplaySettings *s) {
+    WidgetGeo g = widget_geo(H, s);
+    if (!v->connected) return text_w("P1: no controller", g.ts, 0) + 2 * g.pad;
+    return g.pad + 4 * g.r + g.pad * 1.2f + (g.bw > 0 ? g.pad * 1.2f + g.bw : 0) + g.pad;
+}
+
+static void widget_trail(float cx, float cy, float r, const PadTrail *t, int side, int game, float thick, unsigned color) {
+    float px = 0, py = 0;
+    for (int k = 0; k < t->count; k++) {
+        const short *a = game ? t->game[k] : t->raw[k];
+        float x = a[side * 2] / 32767.0f, y = a[side * 2 + 1] / 32767.0f, m = sqrtf(x * x + y * y);
+        if (m > 1) { x /= m; y /= m; }
+        x = cx + x * r, y = cy + y * r;
+        if (k) line(px, py, x, y, thick, fade(color, (float)k / t->count));
+        px = x, py = y;
+    }
+}
+
+static void widget_stick(float cx, float cy, float r, int side, const PadView *v, const PadTrail *t, const InputDisplaySettings *s,
+                         float ts, float pct_y) {
+    unsigned edge = RGBA(84, 88, 98, 255);
+    disc(cx, cy, r + 1.5f, edge);
+    disc(cx, cy, r, RGBA(22, 23, 27, 255));
+    line(cx - r, cy, cx + r, cy, 1, RGBA(255, 255, 255, 26));
+    line(cx, cy - r, cx, cy + r, 1, RGBA(255, 255, 255, 26));
+    int dz = v->deadzone[side];
+    if (s->deadzone && dz > 0) {
+        float rz = r * dz / 100.0f;
+        disc(cx, cy, rz, RGBA(240, 186, 60, 46));
+        ring(cx, cy, rz, rz, 1.5f, RGBA(240, 186, 60, 220));
+    }
+    float ax = v->raw[side * 2] / 32767.0f, ay = v->raw[side * 2 + 1] / 32767.0f, mag = sqrtf(ax * ax + ay * ay);
+    if (mag > 1) { ax /= mag; ay /= mag; mag = 1; }
+    float gx = v->game[side * 2] / 32767.0f, gy = v->game[side * 2 + 1] / 32767.0f, gm = sqrtf(gx * gx + gy * gy);
+    if (gm > 1) { gx /= gm; gy /= gm; gm = 1; }
+    float thick = r * 0.035f < 1.2f ? 1.2f : r * 0.035f, dot = r * 0.09f < 2.5f ? 2.5f : r * 0.09f;
+    if (t && s->trail && s->raw) widget_trail(cx, cy, r, t, side, 0, thick, RGBA(236, 238, 244, 150));
+    if (t && s->trail && s->game) widget_trail(cx, cy, r, t, side, 1, thick, RGBA(98, 226, 74, 190));
+    if (s->game && gm > 0) line(cx, cy, cx + gx * r, cy + gy * r, thick * 1.6f, RGBA(98, 226, 74, 170));
+    if (s->raw) disc(cx + ax * r, cy + ay * r, dot, RGBA(236, 238, 244, 255));
+    if (s->game && gm > 0) disc(cx + gx * r, cy + gy * r, dot * 0.85f, M_GREEN);
+    if (pct_y > 0) {
+        char f[32];
+        int rp = (int)(mag * 100 + 0.5f), gp = (int)(gm * 100 + 0.5f);
+        if (s->raw && s->game) snprintf(f, sizeof f, "%d%% -> %d%%", rp, gp);
+        else snprintf(f, sizeof f, "%d%%", s->raw ? rp : gp);
+        unsigned c = gp > 0 ? M_GREEN : rp > 0 ? ID_AMBER : M_DIM;   /* (amber: moved, but inside the dead zone) */
+        text_c(cx, pct_y, ts, 0, c, f);
+    }
+}
+
+static void widget_button(float x, float y, float w, float h, const char *label, int lit, float ts) {
+    rbox_edge(x, y, w, h, h * 0.45f, 1, lit ? M_GREEN : RGBA(70, 74, 84, 255), lit ? M_GREEN : RGBA(34, 36, 42, 255));
+    float s = h * 0.8f / CELL_H < ts ? h * 0.8f / CELL_H : ts;
+    text_c(x + w / 2, y + (h - CELL_H * s) / 2, s, 0, lit ? RGBA(10, 30, 10, 255) : M_TEXT, label);
+}
+
+static void widget_trigger(float x, float y, float w, float h, const char *label, int value, int threshold, int lit, float ts) {
+    rbox_edge(x, y, w, h, 3, 1, lit ? M_GREEN : RGBA(70, 74, 84, 255), RGBA(22, 23, 27, 255));
+    float f = value <= 0 ? 0 : value >= 32767 ? 1 : value / 32767.0f;
+    if (f > 0) rbox(x + 1, y + 1, (w - 2) * f, h - 2, 2, lit ? M_GREEN : RGBA(150, 154, 164, 255), lit ? M_GREEN : RGBA(150, 154, 164, 255));
+    float tx = x + 1 + (w - 2) * threshold / 100.0f;
+    line(tx, y - 2, tx, y + h + 2, 1.5f, ID_AMBER);
+    float s = h * 0.85f / CELL_H < ts ? h * 0.85f / CELL_H : ts;
+    text_ex(x + 4, y + (h - CELL_H * s) / 2, s, 0, lit ? RGBA(10, 30, 10, 255) : M_TEXT, lit ? RGBA(10, 30, 10, 255) : M_TEXT, 120, label);
+}
+
+static void widget_buttons(float x, float y, float w, float h, const PadView *v, float ts) {
+    unsigned b = v->buttons;
+    float row_t = h * 0.17f, row_s = h * 0.15f, foot = h * 0.15f, mid_h = h - row_t - row_s - foot - h * 0.06f;
+    float half = w * 0.47f;
+    widget_trigger(x, y, half, row_t, "ZL", v->trigger[0], v->threshold, (b >> IB_ZL) & 1, ts);
+    widget_trigger(x + w - half, y, half, row_t, "ZR", v->trigger[1], v->threshold, (b >> IB_ZR) & 1, ts);
+    float sy = y + row_t + h * 0.03f, pw = w * 0.2f;
+    widget_button(x, sy, pw, row_s, "L", (b >> IB_L) & 1, ts);
+    widget_button(x + w * 0.5f - pw - 2, sy, pw, row_s, "-", (b >> IB_MINUS) & 1, ts);
+    widget_button(x + w * 0.5f + 2, sy, pw, row_s, "+", (b >> IB_PLUS) & 1, ts);
+    widget_button(x + w - pw, sy, pw, row_s, "R", (b >> IB_R) & 1, ts);
+    /* the D-pad and the face buttons, where a Switch pad has them (X top, A right, B bottom, Y left) */
+    float my = sy + row_s + h * 0.03f, cy = my + mid_h / 2, fr = mid_h * 0.19f < w * 0.09f ? mid_h * 0.19f : w * 0.09f, d = fr * 2.1f;
+    float dx0 = x + w * 0.25f, fx0 = x + w * 0.75f;
+    static const int DIR[4] = {IB_UP, IB_RIGHT, IB_DOWN, IB_LEFT}, FACE[4] = {IB_X, IB_A, IB_B, IB_Y};
+    static const float DX[4] = {0, 1, 0, -1}, DY[4] = {-1, 0, 1, 0};
+    static const char *const FACE_LABEL[4] = {"X", "A", "B", "Y"};
+    rbox(dx0 - fr * 0.9f, cy - fr * 0.9f, fr * 1.8f, fr * 1.8f, 2, RGBA(34, 36, 42, 255), RGBA(34, 36, 42, 255));
+    for (int i = 0; i < 4; i++) {
+        int lit = (b >> DIR[i]) & 1;
+        float bx = dx0 + DX[i] * d * 0.86f, by = cy + DY[i] * d * 0.86f;
+        rbox_edge(bx - fr * 0.9f, by - fr * 0.9f, fr * 1.8f, fr * 1.8f, 3, 1, lit ? M_GREEN : RGBA(70, 74, 84, 255),
+                  lit ? M_GREEN : RGBA(34, 36, 42, 255));
+        int fl = (b >> FACE[i]) & 1;
+        float fx = fx0 + DX[i] * d, fy = cy + DY[i] * d;
+        disc(fx, fy, fr + 1, fl ? M_GREEN : RGBA(70, 74, 84, 255));
+        disc(fx, fy, fr, fl ? M_GREEN : RGBA(34, 36, 42, 255));
+        float s = fr * 1.5f / CELL_H < ts ? fr * 1.5f / CELL_H : ts;
+        text_c(fx, fy - CELL_H * s / 2, s, 0, fl ? RGBA(10, 30, 10, 255) : M_TEXT, FACE_LABEL[i]);
+    }
+    float fy = y + h - foot, lw = w * 0.3f;
+    widget_button(dx0 - lw / 2, fy, lw, foot, "LS", (b >> IB_LS) & 1, ts);
+    widget_button(fx0 - lw / 2, fy, lw, foot, "RS", (b >> IB_RS) & 1, ts);
+}
+
+/* The panel with its top left at (x, y), H px tall (its width: widget_width) */
+static void input_widget(float x, float y, float H, const PadView *v, const PadTrail *t, const InputDisplaySettings *s) {
+    unsigned start = nverts;
+    WidgetGeo g = widget_geo(H, s);
+    float W = widget_width(H, v, s);
+    if (!v->connected) {
+        float h = g.line + 2 * g.pad;
+        rbox_edge(x, y + H - h, W, h, 6, 1, RGBA(58, 61, 68, 220), RGBA(14, 15, 18, 200));
+        text_ex(x + g.pad, y + H - h + g.pad, g.ts, 0, M_DIM, M_DIM, 120, "P1: no controller");
+    } else {
+        rbox_edge(x, y, W, H, 8, 1, RGBA(58, 61, 68, 230), RGBA(14, 15, 18, 215));
+        char title[96], cut[96];
+        snprintf(title, sizeof title, "P1  %s", v->name);
+        float max = W - 2 * g.pad;
+        size_t can = (size_t)(max / (CELL_W * g.ts));
+        if (strlen(title) > can && can > 4) { snprintf(cut, sizeof cut, "%.*s...", (int)(can - 3), title); snprintf(title, sizeof title, "%s", cut); }
+        text_ex(x + g.pad, y + g.pad * 0.7f, g.ts, 0, M_TEXT, M_TEXT, 120, title);
+        float top = y + g.pad + g.line + g.gap, cy = top + g.r, pct_y = g.pct > 0 ? top + 2 * g.r + g.gap * 0.6f : 0;
+        float lx = x + g.pad + g.r, rx = lx + 2 * g.r + g.pad * 1.2f;
+        widget_stick(lx, cy, g.r, 0, v, t, s, g.ts, pct_y);
+        widget_stick(rx, cy, g.r, 1, v, t, s, g.ts, pct_y);
+        if (g.bw > 0) widget_buttons(rx + g.r + g.pad * 1.2f, top, g.bw, 2 * g.r + g.pct, v, g.ts);
+    }
+    float a = (s->opacity < 25 ? 25 : s->opacity > 100 ? 100 : s->opacity) / 100.0f;
+    if (a < 1)
+        for (unsigned i = start; i < nverts; i++) verts[i].color = fade(verts[i].color, a);
+}
+
+void overlay_build_input(unsigned w, unsigned h, const PadView *v, const PadTrail *t, const InputDisplaySettings *s) {
+    reset();
+    static const float SIZE[IDS_COUNT] = {0.14f, 0.20f, 0.28f};
+    float H = h * SIZE[s->size >= 0 && s->size < IDS_COUNT ? s->size : IDS_MEDIUM], m = h * 0.02f;
+    float W = widget_width(H, v, s);
+    if (W > w - 2 * m) { H *= (w - 2 * m) / W; W = w - 2 * m; }
+    int right = s->corner == IDC_BOTTOM_RIGHT || s->corner == IDC_TOP_RIGHT, bottom = s->corner == IDC_BOTTOM_LEFT || s->corner == IDC_BOTTOM_RIGHT;
+    input_widget(right ? w - m - W : m, bottom ? h - m - H : m, H, v, t, s);
+}
+
+/* The Controls page's preview (gpu_menu.c sets it around its frame on the input display's page): drawn in the
+ * picture's column instead of the pad (preview_view, preview_settings: declared before pad_picture) */
+static const PadTrail *preview_trail;
+void overlay_menu_input_preview(const PadView *v, const PadTrail *t, const InputDisplaySettings *s) {
+    preview_view = v, preview_trail = t, preview_settings = s;
+}
+
+static void input_preview(float x, float y, float w, float h) {
+    float H = h * 0.5f, W = widget_width(H, preview_view, preview_settings);
+    if (W > w - 40) { H *= (w - 40) / W; W = w - 40; }
+    input_widget(x + (w - W) / 2, y + (h - H) / 2, H, preview_view, preview_trail, preview_settings);
+    if (!preview_settings->on) text_c(x + w / 2, y + (h - H) / 2 - CELL_H - 10, 0.8f, 0, M_DIM, "(off in the game - F10 there turns it on)");
 }
 
 /* A short notice (F7's mode) at the top of a w x h picture, in a box. */

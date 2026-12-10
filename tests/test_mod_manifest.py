@@ -81,7 +81,7 @@ class ManifestTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='mod-manifest-test-')
         cls.exe = Path(cls.temp.name) / 'mod_manifest_test'
         r = subprocess.run([CC, '-O1', '-w', '-D_GNU_SOURCE', '-I', str(ROOT / 'runtime'), str(ROOT / 'tests/mod_manifest_test.c'),
-                            str(ROOT / 'runtime/mod_manifest.c'), str(ROOT / 'runtime/mod_sha256.c'), str(ROOT / 'runtime/mod_scan.c'), str(ROOT / 'runtime/mod_normalize.c'),
+                            str(ROOT / 'runtime/mod_manifest.c'), str(ROOT / 'runtime/mod_sha256.c'), str(ROOT / 'runtime/mod_scan.c'), str(ROOT / 'runtime/mod_names.c'), str(ROOT / 'runtime/mod_normalize.c'),
                             '-o', str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
             raise AssertionError(f'compiling the test failed:\n{r.stdout}{r.stderr}')

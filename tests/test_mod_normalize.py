@@ -52,7 +52,7 @@ class NormalizeTests(unittest.TestCase):
         cls.exe = Path(cls.temp.name) / 'mod_normalize_test'
         flags = ['-O1', '-w', '-D_GNU_SOURCE', '-I', str(ROOT / 'runtime')]
         r = subprocess.run([CC, *flags, str(ROOT / 'tests/mod_normalize_test.c'), str(ROOT / 'runtime/mod_normalize.c'),
-                            str(ROOT / 'runtime/mod_scan.c'), '-lm', '-o', str(cls.exe)], capture_output=True, text=True)
+                            str(ROOT / 'runtime/mod_scan.c'), str(ROOT / 'runtime/mod_names.c'), '-lm', '-o', str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
             raise AssertionError(f'compiling the test failed:\n{r.stdout}{r.stderr}')
 

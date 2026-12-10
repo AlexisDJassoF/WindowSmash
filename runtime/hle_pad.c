@@ -457,15 +457,41 @@ static void dev_state(const Dev *d, const Raw *raw, PadState *o) {
 /* ---- the slot table, shared with guest threads ------------------------------------- */
 static SRWLOCK lock = SRWLOCK_INIT;
 static PadState slots[PAD_SLOTS];
+/* The input display's view of player 1 (pad_view, gpu_input_display.h): noted this round by the poll
+ * (view_next, the input thread's), published with the slots; and the trail's ring of its sticks, a sample
+ * every 2 ms while the renderer has asked for it within the last second */
+static PadView view_next, view0;
+static PadTrailRing trail0;
+static volatile ULONGLONG trail_asked;
+
+static void note_view(const Dev *d, const Raw *before, const PadState *o) {
+    PadView *v = &view_next;
+    v->connected = 1;
+    snprintf(v->name, sizeof v->name, "%s", d->name);
+    for (int a = 0; a < 4; a++) v->raw[a] = before->axis[RA_LEFTX + a];
+    v->game[0] = o->lx, v->game[1] = -o->ly, v->game[2] = o->rx, v->game[3] = -o->ry;   /* (+y down, as raw) */
+    v->trigger[0] = before->axis[RA_LEFT_TRIGGER], v->trigger[1] = before->axis[RA_RIGHT_TRIGGER];
+    v->deadzone[0] = d->deadzone_left, v->deadzone[1] = d->deadzone_right;
+    v->threshold = d->trigger;
+    v->buttons = (unsigned)(o->buttons & 0xFFFF);
+}
 static char slot_names[PAD_SLOTS][48];
 static float rumble_amp[PAD_SLOTS][2];
 static ULONGLONG rumble_at[PAD_SLOTS];
 
 static void publish(const PadState fresh[PAD_SLOTS], const char names[PAD_SLOTS][48]) {
+    static ULONGLONG sampled;
+    static int recording;
+    ULONGLONG now = GetTickCount64();
+    int trail = now - trail_asked < 1000, sample = trail && (!recording || now - sampled >= 2);
     AcquireSRWLockExclusive(&lock);
     memcpy(slots, fresh, sizeof slots);
     memcpy(slot_names, names, sizeof slot_names);
+    view0 = view_next;
+    if (trail && !recording) pad_trail_clear(&trail0);   /* (asked again: nothing from before) */
+    if (sample) { pad_trail_push(&trail0, view0.raw, view0.game); sampled = now; }
     ReleaseSRWLockExclusive(&lock);
+    recording = trail;
 }
 
 /* What a pad's motors should do now: the game's amplitude per side (left = the low-frequency,
@@ -559,8 +585,10 @@ static void xinput_poll(PadState fresh[PAD_SLOTS], char names[PAD_SLOTS][48]) {
         Raw raw;
         xinput_raw(&s.pad, &raw);
         note_combo(&raw, d->type);
+        Raw before = raw;
         snapback(d, &raw);
         dev_state(d, &raw, &fresh[i]);
+        if (d->slot == 0) note_view(d, &before, &fresh[i]);
         snprintf(names[i], sizeof names[i], "%s", d->name);
         u16 low, high;
         if (xinput_set_state && rumble_due(d, now, &low, &high)) { XVibration v = {low, high}; xinput_set_state((DWORD)i, &v); }
@@ -678,8 +706,10 @@ static void sdl_poll(PadState fresh[PAD_SLOTS], char names[PAD_SLOTS][48]) {
             if (p_SDL_GetGamepadButton(d->gp, (SDL_GamepadButton)b)) raw.buttons |= 1u << b;
         for (int a = 0; a < RA_COUNT; a++) raw.axis[a] = p_SDL_GetGamepadAxis(d->gp, (SDL_GamepadAxis)a);
         note_combo(&raw, d->type);
+        Raw before = raw;
         snapback(d, &raw);
         dev_state(d, &raw, &fresh[d->slot]);
+        if (d->slot == 0) note_view(d, &before, &fresh[0]);
         snprintf(names[d->slot], sizeof names[d->slot], "%s", d->name);
         u16 low, high;
         if (rumble_due(d, now, &low, &high)) p_SDL_RumbleGamepad(d->gp, low, high, low || high ? 200 : 0);
@@ -788,8 +818,10 @@ static void sdl_poll(PadState fresh[PAD_SLOTS], char names[PAD_SLOTS][48]) {
             if (SDL_GameControllerGetButton(d->gp, (SDL_GameControllerButton)b)) raw.buttons |= 1u << b;
         for (int a = 0; a < RA_COUNT; a++) raw.axis[a] = SDL_GameControllerGetAxis(d->gp, (SDL_GameControllerAxis)a);
         note_combo(&raw, d->type);
+        Raw before = raw;
         snapback(d, &raw);
         dev_state(d, &raw, &fresh[d->slot]);
+        if (d->slot == 0) note_view(d, &before, &fresh[0]);
         snprintf(names[d->slot], sizeof names[d->slot], "%s", d->name);
         u16 low, high;
         if (rumble_due(d, now, &low, &high)) SDL_GameControllerRumble(d->gp, low, high, low || high ? 200 : 0);
@@ -816,6 +848,7 @@ static DWORD WINAPI input_thread(LPVOID unused) {
         static ULONGLONG menu_since;
         combo_held = network_held = menu_held = 0;
         memset(&menu_raw, 0, sizeof menu_raw);
+        memset(&view_next, 0, sizeof view_next);
         if (sdl) sdl_poll(fresh, names);
         else xinput_poll(fresh, names);
         if (menu_held) with_lr = 1;
@@ -868,6 +901,19 @@ int pad_get(u32 slot, PadState *out) {
     *out = slots[slot];
     ReleaseSRWLockShared(&lock);
     return (int)out->connected;
+}
+
+int pad_view(u32 slot, PadView *out, PadTrail *trail) {
+    memset(out, 0, sizeof *out);
+    if (trail) trail->count = 0;
+    if (slot != 0) return 0;   /* (player 1's alone, for now) */
+    pad_start();
+    if (trail) trail_asked = GetTickCount64();
+    AcquireSRWLockShared(&lock);
+    *out = view0;
+    if (trail) pad_trail_copy(&trail0, trail);
+    ReleaseSRWLockShared(&lock);
+    return out->connected;
 }
 
 int pad_keyboard_slot(void) { pad_start(); return cfg.keyboard_slot; }

@@ -29,7 +29,7 @@ class ModMenuTests(unittest.TestCase):
         flags = ['-O1', '-w', '-D_GNU_SOURCE', '-I', str(ROOT / 'runtime'), '-I', str(ROOT / 'runtime/linux/include'),
                  '-I', str(DXVK_INCLUDE / 'windows'), '-I', str(DXVK_INCLUDE / 'directx')]
         r = subprocess.run([CC, *flags, '-pthread', str(ROOT / 'tests/mod_menu_test.c'), str(ROOT / 'runtime/mod_menu.c'),
-                            str(ROOT / 'runtime/mod_scan.c'), str(ROOT / 'runtime/mod_normalize.c'), str(ROOT / 'runtime/mod_roster.c'), str(ROOT / 'runtime/mod_recovery.c'),
+                            str(ROOT / 'runtime/mod_scan.c'), str(ROOT / 'runtime/mod_names.c'), str(ROOT / 'runtime/mod_normalize.c'), str(ROOT / 'runtime/mod_roster.c'), str(ROOT / 'runtime/mod_recovery.c'),
                             *[str(ROOT / 'runtime' / f) for f in ('mod_cache.c', 'mod_fetch.c', 'mod_sync.c', 'mod_zip.c', 'mod_manifest.c', 'mod_sha256.c', 'mod_profile.c')],
                             '-lm', '-o', str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
@@ -1357,6 +1357,94 @@ class ModMenuTests(unittest.TestCase):
         self.primo()
         detail = self.page('gaogaen')['rows'][-2]
         self.assertRegex(detail, r'-Its (championbelt, rope|rope, championbelt) \(color 1\) go with each of its colors')
+
+    def test_the_detail_says_the_name_of_its_color(self):
+        """mod-per-slot-names: a whole msg_name.msbt names only the color its skin loads in, moved with it"""
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_mod_names import FIGHTERS, chara_db, game_names, msbt
+        self.game({'ui/message/msg_name+us_en.msbt': msbt(game_names()), 'ui/param/database/ui_chara_db.prc': chara_db(FIGHTERS)})
+        self.skin('Robotnik', fighter='ganon', color=6)
+        names = dict(game_names())
+        names['nam_chr1_00_ganon'] = 'Dr. Eggman'
+        p = self.mods / 'Robotnik' / 'ui/message/msg_name.msbt'
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(msbt(list(names.items())))
+        self.assertIn('-Named "Dr. Eggman" in color 7', self.page('ganon')['rows'][-2])
+        (self.mods / 'windowsmash.toml').write_text('[mod."Robotnik"]\nganon.c06 = "c02"\n')
+        detail = self.page('ganon')['rows'][-2]
+        self.assertIn('-Named "Dr. Eggman" in color 3', detail)
+        self.assertNotIn('in color 7', detail)
+
+    def names_game(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_mod_names import FIGHTERS, chara_db, game_names, msbt
+        self.game({'ui/message/msg_name+us_en.msbt': msbt(game_names()), 'ui/param/database/ui_chara_db.prc': chara_db(FIGHTERS)})
+        return msbt, game_names
+
+    def test_a_skin_of_one_color_is_named_with_r(self):
+        """mod-per-slot-names: R names its color (over the name its files give it), empty gives its own back"""
+        msbt, game_names = self.names_game()
+        self.skin('Big Smoke', fighter='ganon', color=2)
+        names = dict(game_names())
+        names['nam_chr1_00_ganon'] = 'Big Smoke'
+        p = self.mods / 'Big Smoke' / 'ui/message/msg_name.msbt'
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(msbt(list(names.items())))
+        out = self.page('ganon', 'cR;')
+        self.assertEqual(out['dialog'], '7 1')
+        self.assertIn('Name of color 3 | Name: Big Smoke_', out['question'])
+        self.assertIn('Empty: "Big Smoke", the name Big Smoke gives it.', out['question'])
+        self.assertIn('RS=Name it', out['rows'][-2])
+        out = self.page('ganon', 'cR;' + 'e' * 5 + 'cWalker;a')
+        self.assertEqual(out['note'], 'Its color 3 named "Big Walker" - at the next Play')
+        self.assertIn('ganon.c02.name = "Big Walker"', (self.mods / 'windowsmash.toml').read_text())
+        self.assertIn('-Named "Big Walker" in color 3 (your name)', out['rows'][-2])
+        out = self.page('ganon', 'cR;cX;b')   # (B: as it was)
+        self.assertIn('-Named "Big Walker" in color 3 (your name)', out['rows'][-2])
+        out = self.page('ganon', 'cR;' + 'x' * 10 + 'a')   # (Del, a character each: all of it - its own name again)
+        self.assertEqual(out['note'], 'Its color 3 with its own name again - at the next Play')
+        self.assertFalse((self.mods / 'windowsmash.toml').exists())
+        self.assertIn('-Named "Big Smoke" in color 3', out['rows'][-2])
+
+    def test_a_color_is_named_with_the_pads_keyboard(self):
+        """R3 opens it; the D-pad chooses a key, A presses it, the west button erases, the north one a space, Start saves"""
+        self.names_game()
+        self.skin('Plain', fighter='ness', color=2)
+        out = self.page('ness', 'n')
+        self.assertEqual(out['dialog'], '7 1')
+        self.assertEqual(out['keyboard'], '43 1|2|3|4|5|6|7|8|9|0/Q|W|E|R|T|Y|U|I|O|P/A|S|D|F|G|H|J|K|L|\'/Z|X|C|V|B|N|M|-|.|&/abc|Space|Erase|Save')
+        out = self.page('ness', 'n' + 'u' + 'l' * 5 + 'a')   # (Save, up: & - five to the left: B, in capitals)
+        self.assertIn('Name: B_', out['question'])
+        self.assertTrue(out['keyboard'].startswith('34 1|2|3|4|5|6|7|8|9|0/q|w|'), out['keyboard'])   # (then small letters)
+        out = self.page('ness', 'n' + 'u' + 'l' * 5 + 'a' + 'ra' + 'u' * 2 + 'a')   # (n; up twice: y)
+        self.assertIn('Name: Bny_', out['question'])
+        out = self.page('ness', 'n' + 'u' + 'l' * 5 + 'a' + 'ra' + 'x' + 'y' + 'Q11;' + 'Q41;' + 'o')   # (erase, space, W, space, Start)
+        self.assertEqual(out['dialog'], '0 0')
+        self.assertIn('ness.c02.name = "B W"', (self.mods / 'windowsmash.toml').read_text())
+        self.assertEqual(out['note'], 'Its color 3 named "B W" - at the next Play')
+        out = self.page('ness', 'n' + 'd' + 'l' * 3 + 'a')   # (Save, down: around to 1 2 3 ... 0; left 3 times: 7)
+        self.assertIn('Name: B W7_', out['question'])
+        self.assertTrue(self.page('ness', 'nQ40;')['keyboard'].startswith('40 1|2|3|4|5|6|7|8|9|0/Q|W|'))   # (Shift)
+        self.assertEqual(self.page('ness', 'ncxyz;b')['note'], '')   # (B: nothing saved)
+        self.assertIn('ness.c02.name = "B W"', (self.mods / 'windowsmash.toml').read_text())
+
+    def test_a_packs_color_is_named_from_its_row(self):
+        self.names_game()
+        self.mod('Pack', [f'fighter/ness/model/body/c{c:02d}/model.numdlb' for c in (1, 5)])
+        out = self.page('ness', 'cR;')
+        self.assertEqual(out['dialog'], '0 0')
+        self.assertEqual(out['note'], '!Choose one of its colors (Right) to name it')
+        out = self.page('ness', 'rd' + 'cR;')   # (its colors shown, the first one's row)
+        self.assertEqual(out['dialog'], '7 1')
+        self.assertIn('Name of color 2 | Name: _', out['question'])
+        self.assertIn("Empty: the game's name.", out['question'])
+        out = self.page('ness', 'rd' + 'A3;' + 'cPan Daness;a')   # (its row's 4th action: Name this color)
+        self.assertEqual(out['note'], 'Its color 2 named "Pan Daness" - at the next Play')
+        self.assertIn('ness.c01.name = "Pan Daness"', (self.mods / 'windowsmash.toml').read_text())
+        self.assertIn('-Named "Pan Daness" in color 2 (your name)', out['rows'][-2])
+        self.assertTrue(any('Color 2 | "Pan Daness"' in r for r in out['rows']), out['rows'])
+        out = self.page('ness', 'rdz' + 'r' * 2 + 'a')   # (moved alone to color 4: the name with it)
+        self.assertIn('-Named "Pan Daness" in color 4 (your name)', out['rows'][-2])
 
     def test_a_color_off_shows_the_icon_of_the_one_there_now(self):
         self.mod('A Pack', [f'fighter/mario/model/body/c{c:02d}/model.numdlb' for c in (5, 6)] +

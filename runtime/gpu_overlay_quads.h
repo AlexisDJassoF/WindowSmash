@@ -5,6 +5,7 @@
  * blended over what is there (gpu_overlay.c for Direct3D 11, linux/gpu_vk_overlay.c for Vulkan). */
 #pragma once
 #include <stddef.h>
+#include "gpu_input_display.h"
 
 #define OVERLAY_ATLAS_W (12 * 16)
 #define OVERLAY_ATLAS_H (24 * 6)
@@ -71,6 +72,10 @@ int overlay_menu_bar(float r[32]);
  * to four) from the last frame. */
 void overlay_menu_dialog(const char *text, int selected);
 void overlay_menu_dialog_rects(float r[16]);
+/* The on-screen keyboard in the question (mod_menu_keyboard: rows '\n', keys '|'), key sel chosen; NULL none.
+ * Its keys' places as drawn last (x, y, w, h each, in that order): how many */
+void overlay_menu_keyboard(const char *rows, int sel);
+int overlay_menu_keyboard_rects(float r[4 * 48]);
 
 /* A room's mods' panel (mod_room.h's RoomView) over the next menus built: NULL none. Its buttons' places
  * (x, y, w, h each, three) and its mode row's (the fourth) from the last frame. */
@@ -82,6 +87,12 @@ void overlay_build_room(unsigned w, unsigned h, const struct RoomView *v);
 
 /* The next menus built drawn over the game's picture (dimming it), not over a screen of their own. */
 void overlay_menu_over(int on);
+
+/* The input display over a w x h picture (gpu_input_display.h): v's pad, t its trail (NULL: none), in the
+ * corner, size and opacity s says. */
+void overlay_build_input(unsigned w, unsigned h, const PadView *v, const PadTrail *t, const InputDisplaySettings *s);
+/* The Controls page's preview of it, drawn in the next menus' picture column instead of the pad; NULL: none */
+void overlay_menu_input_preview(const PadView *v, const PadTrail *t, const InputDisplaySettings *s);
 
 /* F7's notice at the top of a w x h picture. */
 void overlay_build_notice(unsigned w, unsigned h, const char *note);

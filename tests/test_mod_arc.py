@@ -31,7 +31,7 @@ class ModArcTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='mod-arc-test-')
         cls.exe = Path(cls.temp.name) / 'mod_arc_test'
         objs = []
-        for src, flags in (('runtime/mod_zstd.c', ['-O2', '-w']), ('runtime/mod_arc.c', ['-O1']), ('runtime/mod_scan.c', ['-O1']), ('runtime/mod_normalize.c', ['-O1'])):
+        for src, flags in (('runtime/mod_zstd.c', ['-O2', '-w']), ('runtime/mod_arc.c', ['-O1']), ('runtime/mod_scan.c', ['-O1']), ('runtime/mod_names.c', ['-O1']), ('runtime/mod_normalize.c', ['-O1'])):
             obj = Path(cls.temp.name) / (Path(src).stem + '.o')
             r = subprocess.run([CC, *flags, '-D_GNU_SOURCE', '-I', str(ROOT / 'runtime'), '-c', str(ROOT / src), '-o', str(obj)],
                                capture_output=True, text=True)
@@ -889,6 +889,19 @@ class ModArcTests(unittest.TestCase):
             self.assertEqual(got[path], self.arc.get(path), path)
         self.assertIsNone(got['ui/replace/chara/chara_7/chara_7_trail_00.bntx'])
         self.assertIsNone(got['no/such/file.bntx'])
+
+    def test_read_a_region_of_a_regional_file(self):
+        """msg_name+us_en.msbt (ARCropolis' name for a region): that region's, not the first one with bytes
+        (Japanese) - the names the game shows (mod-per-slot-names)"""
+        got = self.read_paths('ui/message/msg_name.msbt', 'ui/message/msg_name+us_en.msbt', 'ui/message/msg_name+jp_ja.msbt',
+                              'ui/message/msg_name+xx_yy.msbt', 'ui/param/database/ui_chara_db+us_en.prc')
+        us, jp = got['ui/message/msg_name+us_en.msbt'], got['ui/message/msg_name+jp_ja.msbt']
+        self.assertTrue(us and us.startswith(b'MsgStdBn'))
+        self.assertIn('Ganondorf'.encode('utf-16-le'), us)
+        self.assertNotIn('Ganondorf'.encode('utf-16-le'), jp)
+        self.assertEqual(got['ui/message/msg_name.msbt'], jp)   # (as before: the first region with bytes)
+        self.assertIsNone(got['ui/message/msg_name+xx_yy.msbt'])
+        self.assertEqual(got['ui/param/database/ui_chara_db+us_en.prc'][:8], b'paracobn')   # (not regional: the file)
 
     @staticmethod
     def unswizzle(bntx):

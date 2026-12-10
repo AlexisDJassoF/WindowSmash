@@ -2,6 +2,7 @@
  * pacing of frames (gpu_display.c). */
 #pragma once
 #include <windows.h>
+#include "gpu_input_display.h"
 
 typedef enum { PACING_CLOCK, PACING_VRR, PACING_DISPLAY, PACING_VSYNC } Pacing;   /* (vsync: the clock, presented at the next refresh) */
 typedef enum { OP_DOCKED, OP_HANDHELD } OperationMode;   /* display.ini's mode: the console the game sees */
@@ -55,6 +56,12 @@ void display_note_bar_button(int x, int y, int w, int h);
 int display_bar_hit(int x, int y);
 int display_take_window_request(void);                    /* linux/window.c: a window mode display_apply asked for, or -1 */
 Pacing display_pacing(void);
+/* The input display (gpu_input_display.h): its settings now, the start-up menu's into them and into
+ * display.ini (the keys that changed), and F10's on / off - shown, noticed and written. Linux. */
+void display_input_get(InputDisplaySettings *now);
+void display_input_set(const InputDisplaySettings *s);
+int display_input_save(const InputDisplaySettings *s);
+void display_input_toggle(void);
 /* The renderer says whether the swap chain can tear (for VRR); the flags each Present gets. */
 void display_set_tearing(int supported);
 unsigned display_present_flags(void);

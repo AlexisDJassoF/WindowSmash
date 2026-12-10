@@ -469,6 +469,28 @@ colors gets those `c00` files as its own (only those the game really has the sam
 `c00` off or moving it leaves the others as they were. What each color gets is worked out once per mod
 and kept in `cache/mods/colors/<hash>/plan.txt`, one line per file; the mod's folder isn't written.
 
+A skin's name shows only in its color, and moves with it. Mods name their skins in
+`ui/message/msg_name.msbt` (a whole copy of the game's names: on its own it would rename every color of
+the fighter) or in `msg_name.xmsbt` with `ui/param/database/ui_chara_db.prcxml` or `.prcx` (ARCropolis'
+way: an index of their own for their colors). Neither file is loaded as it is: each color a mod has a
+skin in gets its name under an index of its own, and every mod's names go into one copy of the game's
+`msg_name` and `ui_chara_db`, made in `cache/mods/names/`. So two mods with names no longer undo each
+other, and a skin turned off takes its name with it. Names that don't depend on the color (the one in
+some menus, the specials, the Final Smash) change only with a mod that has all 8 colors. Names of other
+fighters in a mod's `msg_name.msbt` are left out (the log says how many). The detail says the name each
+color gets. `SSBU_MODS_NAMES=0 ./run.sh` loads those files as they are, as before.
+
+You can give a color a name of your own, whether the mod names it or not: **R** (a pad's right stick
+pressed: R3, RS; or a click on *Name this color*) on one of a pack's color rows, or on the card of a
+skin of one color. Type it, or use the keyboard on the screen: the D-pad chooses a key, the south
+button presses it, the west one erases, the north one types a space, Start saves, the east one cancels
+(capitals at the start of each word; the first key, Shift). Empty gives the color its mod's name back,
+or the game's. It's saved in
+`windowsmash.toml` as `<fighter>.c0X.name = "..."`, by the mod's own color, so it goes where the color
+goes. The game shows it as typed in its name and in capitals where it uses them. A `ui_chara_db.prc`
+of another game version in a mod (it would not load) no longer takes the names away: they go on the
+game's.
+
 ### Checking a mod
 
 When the menu opens, each enabled mod is checked once (again only when its files change). Most
@@ -511,8 +533,9 @@ one and the bank of the other, neither loads and the game's sound stays (the log
 
 - New colors (`c08` and up): those files are left out.
 - Music (`stream:` files) and crowd cheers (`vc_<fighter>_cheer`).
-- Parameter patches (`.prcx`), and a `.prc` made for another game version (it is skipped, with a
-  note in the log).
+- Parameter patches (`.prcx`, `.prcxml`) beyond the name indices of `ui_chara_db` (the announcer's
+  call, for one), and a `.prc` made for another game version (it is skipped, with a note in the log).
+- Other `.xmsbt` files than `msg_name` (song titles...).
 - A `config.json` is read for the new files it adds; anything else in it is not.
 - Windows: the Windows build doesn't read `mods/` yet.
 

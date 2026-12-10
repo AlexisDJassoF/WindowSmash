@@ -5,9 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <time.h>
 
 #include "gpu_menu.h"
+#include "mod_names.h"
 #include "mod_normalize.h"
 
 void mod_ascii(const char *s, char *out, unsigned n) {
@@ -784,6 +786,146 @@ static void act_slot(ModMenu *m, int c) {
     say(m, 0, text);
 }
 
+/* ---- a color's name (mod-per-slot-names): R / R3 on one of its accordion's rows, or a card of one skin;
+ * typed, or the on-screen keyboard ---- */
+
+/* The on-screen keyboard (a pad has no keys): 4 rows of 10 characters, then Shift, Space, Erase and Save,
+ * key k (KB_*) chosen with the D-pad, pressed with A. name_col: the column it came from (the last row's keys
+ * are wider). The letters in capitals while name_shift: on at the start of each word. */
+static const char KB[4][11] = {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-.&"};
+enum { KB_COLS = 10, KB_SHIFT = 40, KB_SPACE, KB_ERASE, KB_SAVE, KB_KEYS };
+
+static void name_shift_auto(ModMenu *m) {
+    size_t k = strlen(m->name_text);
+    m->name_shift = !k || m->name_text[k - 1] == ' ';
+}
+
+static int names_shown(const ModMenu *m, const ModInfo *x, char out[MOD_COLORS][96]);
+
+/* The color of x that R names: its row's, or the one skin of its card; -1 none */
+static int name_color(const ModMenu *m, const ModInfo *x) {
+    if (!x || !x->fighter[0] || x->fighters != 1) return -1;
+    if (m->sel_c >= 0) return x->all_colors & 1u << m->sel_c ? m->sel_c : -1;
+    return x->all_colors && !(x->all_colors & (x->all_colors - 1)) ? __builtin_ctz(x->all_colors) : -1;
+}
+
+static void act_name(ModMenu *m) {
+    ModInfo *x = selected(m);
+    if (!x || refuse(m)) return;
+    int c = name_color(m, x);
+    if (c < 0) { say(m, 1, several(x) ? "Choose one of its colors (Right) to name it" : "Only the colors of a skin can be named"); return; }
+    ModInfo own = *x;   /* (its name files' alone, the one you gave it left out) */
+    memset(own.slot_name, 0, sizeof own.slot_name);
+    char nm[MOD_COLORS][96];
+    int d = mod_color_to(x, c);
+    mod_names_of(m->l, &own, nm);
+    snprintf(m->name_own, sizeof m->name_own, "%s", !(x->off & 1u << c) && d >= 0 && d < MOD_COLORS ? nm[d] : "");
+    snprintf(m->name_text, sizeof m->name_text, "%s", x->slot_name[c][0] ? x->slot_name[c] : m->name_own);
+    mod_utf8_whole(m->name_text);
+    m->name_c = c;
+    m->name_key = KB_SAVE, m->name_col = KB_COLS - 1;   /* (Enter: what is typed saved) */
+    name_shift_auto(m);
+    m->dialog = 7, m->dialog_sel = 1;   /* (Save shown chosen) */
+}
+
+static void name_save(ModMenu *m) {
+    ModInfo *x = selected(m);
+    if (!x) return;
+    char err[200], text[240], key[128], shown[96];
+    int c = m->name_c;
+    snprintf(key, sizeof key, "%s", x->key);
+    if (!mod_set_slot_name(m->l, m->sel, c, m->name_text, err, sizeof err)) { say(m, 1, err); return; }
+    select_key(m, key, pos_of(m, m->sel));
+    x = selected(m);
+    if (x && x->slot_name[c][0]) {
+        mod_ascii(x->slot_name[c], shown, sizeof shown);
+        snprintf(text, sizeof text, "Its color %d named \"%s\" - at the next Play", c + 1, shown);
+    } else snprintf(text, sizeof text, "Its color %d with its own name again - at the next Play", c + 1);
+    say(m, 0, text);
+}
+
+static void name_put(ModMenu *m, int c) {
+    size_t k = strlen(m->name_text);
+    if (c < 32 || c >= 127 || k >= MOD_SLOT_NAME_MAX) return;
+    m->name_text[k] = (char)c, m->name_text[k + 1] = 0;
+    name_shift_auto(m);
+}
+
+static void name_erase(ModMenu *m) {   /* (a whole character) */
+    size_t k = strlen(m->name_text);
+    if (k) {
+        k--;
+        while (k && ((unsigned char)m->name_text[k] & 0xC0) == 0x80) k--;
+        m->name_text[k] = 0;
+    }
+    name_shift_auto(m);
+}
+
+static void name_close(ModMenu *m, int save) {
+    m->dialog = 0, m->dialog_sel = 0;
+    if (save) name_save(m);
+}
+
+static void name_press(ModMenu *m, int k) {
+    if (k >= 0 && k < KB_SHIFT) {
+        int ch = KB[k / KB_COLS][k % KB_COLS];
+        name_put(m, m->name_shift ? toupper(ch) : ch);
+    } else if (k == KB_SHIFT) m->name_shift = !m->name_shift;
+    else if (k == KB_SPACE) name_put(m, ' ');
+    else if (k == KB_ERASE) name_erase(m);
+    else if (k == KB_SAVE) name_close(m, 1);
+}
+
+static void name_step(ModMenu *m, int ev) {   /* the key chosen: around each row, and the rows */
+    int k = m->name_key, row = k < KB_SHIFT ? k / KB_COLS : 4;
+    if (ev == MENU_LEFT || ev == MENU_RIGHT) {
+        int d = ev == MENU_LEFT ? -1 : 1;
+        if (row < 4) k = row * KB_COLS + (k % KB_COLS + d + KB_COLS) % KB_COLS, m->name_col = k % KB_COLS;
+        else k = KB_SHIFT + (k - KB_SHIFT + d + 4) % 4, m->name_col = (k - KB_SHIFT) * KB_COLS / 4 + 1;
+    } else {
+        row = (row + (ev == MENU_UP ? 4 : 1)) % 5;
+        k = row < 4 ? row * KB_COLS + m->name_col : KB_SHIFT + m->name_col * 4 / KB_COLS;
+    }
+    m->name_key = k;
+}
+
+/* dialog 7: the color's name - typed, or the on-screen keyboard's keys. A presses the key chosen (Save
+ * at first: Enter saves what is typed); Start saves; the west button (Del) erases, the north one a space */
+static int name_event(ModMenu *m, int ev, int c) {
+    switch (ev) {
+    case MENU_CHAR: name_put(m, c); break;
+    case MENU_ERASE: case MENU_DELETE: name_erase(m); break;
+    case MENU_FOLDER: name_put(m, ' '); break;
+    case MENU_LEFT: case MENU_RIGHT: case MENU_UP: case MENU_DOWN: name_step(m, ev); break;
+    case MENU_ACCEPT: name_press(m, m->name_key); break;
+    case MENU_START: name_close(m, 1); break;
+    case MENU_BACK: name_close(m, 0); break;
+    }
+    return MOD_EV_NONE;
+}
+
+int mod_menu_keyboard(const ModMenu *m, char *out, unsigned n) {
+    if (!n) return -1;
+    out[0] = 0;
+    if (m->dialog != 7) return -1;
+    unsigned o = 0;
+    for (int r = 0; r < 4; r++)
+        for (int k = 0; k < KB_COLS && o + 4 < n; k++) {
+            out[o++] = (char)(m->name_shift ? toupper(KB[r][k]) : KB[r][k]);
+            out[o++] = k + 1 < KB_COLS ? '|' : '\n';
+        }
+    if (o < n) snprintf(out + o, n - o, "%s|Space|Erase|Save", m->name_shift ? "abc" : "ABC");
+    return m->name_key;
+}
+
+int mod_menu_click_key(ModMenu *m, int k) {
+    if (m->dialog != 7 || k < 0 || k >= KB_KEYS) return MOD_EV_NONE;
+    m->name_key = k;
+    if (k < KB_SHIFT) m->name_col = k % KB_COLS;
+    name_press(m, k);
+    return MOD_EV_NONE;
+}
+
 /* ---- the normalizer's question ---------------------------------------------------------------- */
 static void open_tile(ModMenu *m, int tile);
 
@@ -1102,6 +1244,7 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
     if (m->dialog == 4) return place_event(m, ev);
     if (m->dialog == 5) return rename_event(m, ev, c);
     if (m->dialog == 6) return prof_dialog_event(m, ev);
+    if (m->dialog == 7) return name_event(m, ev, c);
     if (m->dialog) {
         switch (ev) {
         case MENU_LEFT: case MENU_RIGHT: case MENU_UP: case MENU_DOWN: m->dialog_sel = !m->dialog_sel; break;
@@ -1139,7 +1282,7 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
         return MOD_EV_NONE;
     }
     if (ev == MENU_CHAR) ev = c == 'f' || c == 'F' ? MENU_FOLDER : c == 'm' || c == 'M' ? MENU_MOVE : c == 's' || c == 'S' ? MENU_SHARE :
-                              c == 'n' || c == 'N' ? MENU_REVIEW : -1;
+                              c == 'n' || c == 'N' ? MENU_REVIEW : c == 'r' || c == 'R' ? MENU_NAME : -1;
     if (!on_page(m)) return grid_event(m, ev);
     ModInfo *x = selected(m);
     switch (ev) {
@@ -1166,6 +1309,7 @@ int mod_menu_event(ModMenu *m, int ev, int c) {
     case MENU_FOLDER: return MOD_EV_OPEN_FOLDER;
     case MENU_SHARE: act_share(m); break;
     case MENU_REVIEW: if (x) norm_review(m, x); break;
+    case MENU_NAME: act_name(m); break;
     case MENU_MOVE:
         if (!x || refuse(m)) break;
         if (unmovable(x)) { say(m, 1, unmovable(x)); break; }
@@ -1235,10 +1379,12 @@ int mod_menu_click_action(ModMenu *m, int k) {
     int ev = -1;
     if (m->moving) ev = k == 0 ? MENU_ACCEPT : k == 1 ? MENU_BACK : -1;          /* place it here, cancel */
     else if (!selected(m)) ev = k == 0 ? MENU_FOLDER : -1;                         /* Open the mods folder */
-    else if (m->sel_c >= 0) ev = k == 0 ? MENU_ACCEPT : k == 1 ? MENU_MOVE : k == 2 ? MENU_DELETE : -1;   /* a color's row: On/Off, Move this color, Delete */
-    else {
-        static const int ACTS[] = {MENU_ACCEPT, MENU_MOVE, MENU_SHARE, MENU_DELETE, MENU_REVIEW};   /* (detail's order: Enable/Disable, Move, Share, Delete, Check) */
-        ev = k < 5 ? ACTS[k] : -1;
+    else if (m->sel_c >= 0) ev = k == 0 ? MENU_ACCEPT : k == 1 ? MENU_MOVE : k == 2 ? MENU_DELETE : k == 3 ? MENU_NAME : -1;   /* a color's row: On/Off, Move this color, Delete, Name */
+    else {   /* (detail's order: Enable/Disable, Move, Share, Delete, Name (a skin of one color), Check) */
+        int acts[6] = {MENU_ACCEPT, MENU_MOVE, MENU_SHARE, MENU_DELETE}, na = 4;
+        if (name_color(m, selected(m)) >= 0) acts[na++] = MENU_NAME;
+        acts[na++] = MENU_REVIEW;
+        ev = k < na ? acts[k] : -1;
     }
     if (ev < 0) return MOD_EV_NONE;
     if (ev == MENU_ACCEPT && !m->moving) m->on_button = 0;
@@ -1269,6 +1415,7 @@ int mod_menu_click_color(ModMenu *m, int c) {
 
 int mod_menu_click_dialog(ModMenu *m, int which) {
     if (!m->dialog) return MOD_EV_NONE;
+    if (m->dialog == 7) { name_close(m, which == 1); return MOD_EV_NONE; }   /* (Cancel, Save: A is the keyboard's) */
     m->dialog_sel = which;
     return mod_menu_event(m, MENU_ACCEPT, 0);
 }
@@ -1504,12 +1651,18 @@ static void color_row(const ModMenu *m, int i, int c, char *v, unsigned n) {
     int off = !!(x->off & 1u << c), at = off ? c : view_to(m, x, c);
     if (at < 0 || at >= MOD_COLORS) at = row_color(x, c);
     int over = !off && x->enabled && skin_at(m->l, i, at) >= 0;
-    char sub[64] = "", icon[600] = "";
+    char sub[160] = "", icon[600] = "";
     int got[MOD_COLORS], shared, ref;
     plan_counts(m, x, got, &shared, &ref, NULL, 0);
     if (off) snprintf(sub, sizeof sub, "left out");
     else if (at != c) snprintf(sub, sizeof sub, "in slot %d%s", at + 1, got[c] ? " - " : "");   /* (moved: where it loads) */
     if (!off && got[c]) snprintf(sub + strlen(sub), sizeof sub - strlen(sub), "gets %d file%s", got[c], got[c] == 1 ? "" : "s");
+    if (x->slot_name[c][0]) {   /* (the name you gave it, first) */
+        char nm[80], rest[160];
+        mod_ascii(x->slot_name[c], nm, sizeof nm);
+        snprintf(rest, sizeof rest, "%s", sub);
+        snprintf(sub, sizeof sub, "\"%s\"%s%s", nm, rest[0] ? " - " : "", rest);
+    }
     if (!mod_picture_orig(m, x, 2, c, icon, sizeof icon))
         snprintf(icon, sizeof icon, "arc:ui/replace/chara/chara_2/chara_2_%s_%02d.bntx", pic_name(x->fighter), at);
     snprintf(v, n, "\25%c%c%c\tColor %d\t%s\t%s\t%s", off ? 'D' : 'E', over ? 'o' : ' ', m->moving == MOVING_COLOR && i == m->sel && c == m->slot_at ? '>' : ' ',
@@ -1534,10 +1687,27 @@ static void preview_field(const ModMenu *m, const ModInfo *x, char *out, unsigne
     snprintf(out, n, "arc:ui/replace/chara/chara_3/chara_3_%s_%02d.bntx|%s|%s|%s", pic_name(x->fighter), dest, mine, has ? "" : "No portrait", caption);
 }
 
+/* The names mod x's colors get (mod_names_of: its name files read), kept while it stays the same - the detail
+ * is made again every frame */
+static int names_shown(const ModMenu *m, const ModInfo *x, char out[MOD_COLORS][96]) {
+    static char key[1200];
+    static char got[MOD_COLORS][96];
+    static int k;
+    char now[1200];
+    int o = snprintf(now, sizeof now, "%s|%s|%d|%x|%x|%x|", m->l->root, x->key, x->enabled, x->colors, x->all_colors, x->off);
+    for (int c = 0; c < MOD_COLORS && o > 0 && o < (int)sizeof now; c++) o += snprintf(now + o, sizeof now - (size_t)o, "%d,%s|", x->to[c], x->slot_name[c]);
+    if (strcmp(now, key)) {
+        k = mod_names_of(m->l, x, got);
+        snprintf(key, sizeof key, "%s", now);
+    }
+    memcpy(out, got, sizeof got);
+    return k;
+}
+
 /* The detail: '\22', then fields with '\t' between them - the name; E or D; the description; author
  * and version; what it changes; visual or not; notes ('|' between them, '!' first a warning); the
  * preview (preview_field); the actions' hints */
-static void detail(const ModMenu *m, const char *const keys[7], char *v, unsigned n) {
+static void detail(const ModMenu *m, const char *const keys[8], char *v, unsigned n) {
     const ModInfo *x = m->sel >= 0 && m->sel < m->l->n ? &m->l->mods[m->sel] : NULL;
     if (!x) {
         char none[80] = "No mods yet";
@@ -1589,6 +1759,17 @@ static void detail(const ModMenu *m, const char *const keys[7], char *v, unsigne
                 NOTE("-Its %s (%s) go with each of its colors", deps, dc);
             }
         }
+    }
+    if (x->fighter[0]) {   /* (the name each of its colors gets: mod-per-slot-names) */
+        char nm[MOD_COLORS][96], shown[96];
+        if (names_shown(m, x, nm))
+            for (int c = 0; c < MOD_COLORS; c++)
+                if (nm[c][0]) {
+                    int yours = 0;   /* (the name you gave the color that loads there) */
+                    for (int o = 0; o < MOD_COLORS; o++) yours |= x->slot_name[o][0] && (x->colors & 1u << o) && mod_color_to(x, o) == c;
+                    mod_ascii(nm[c], shown, sizeof shown);
+                    NOTE("-Named \"%s\" in color %d%s", shown, c + 1, yours ? " (your name)" : "");
+                }
     }
     if (x->high_colors) NOTE("!New colors (c08 and up) are not supported yet: those files are left out");
     if (x->has_stream) NOTE("!Music (stream:) is not supported yet");
@@ -1649,10 +1830,15 @@ static void detail(const ModMenu *m, const char *const keys[7], char *v, unsigne
         snprintf(acts, sizeof acts, "%s=place color %d here\t%s=cancel", keys[0], m->slot_at + 1, keys[4]);
     else if (m->moving) snprintf(acts, sizeof acts, "%s=place it here\t%s=cancel", keys[0], keys[4]);
     else if (m->sel_c >= 0)   /* (its color's row: that color; deleting is the mod's) */
-        snprintf(acts, sizeof acts, "%s=Turn color %d %s\t%s=Move this color\t%s=Delete", keys[0], m->sel_c + 1, x->off & 1u << m->sel_c ? "on" : "off",
-                 keys[2], keys[1]);
-    else snprintf(acts, sizeof acts, "%s=%s\t%s=Move\t%s=%s\t%s=Delete%s%s%s", keys[0], x->enabled ? "Disable" : "Enable", keys[2], keys[5],
-                  x->no_share ? "Share" : "Don't share", keys[1], ns != NORM_NONE ? "\t" : "", ns != NORM_NONE ? keys[6] : "", ns != NORM_NONE ? "=Check" : "");
+        snprintf(acts, sizeof acts, "%s=Turn color %d %s\t%s=Move this color\t%s=Delete\t%s=Name this color", keys[0], m->sel_c + 1,
+                 x->off & 1u << m->sel_c ? "on" : "off", keys[2], keys[1], keys[7]);
+    else {
+        char name_it[48] = "";
+        if (name_color(m, x) >= 0) snprintf(name_it, sizeof name_it, "\t%s=Name it", keys[7]);
+        snprintf(acts, sizeof acts, "%s=%s\t%s=Move\t%s=%s\t%s=Delete%s%s%s%s", keys[0], x->enabled ? "Disable" : "Enable", keys[2], keys[5],
+                 x->no_share ? "Share" : "Don't share", keys[1], name_it, ns != NORM_NONE ? "\t" : "", ns != NORM_NONE ? keys[6] : "",
+                 ns != NORM_NONE ? "=Check" : "");
+    }
     if (ro(m) && !m->moving) snprintf(acts, sizeof acts, "%s", RO_NOTE);   /* (a host's profile: no actions) */
     char preview[1400];
     preview_field(m, x, preview, sizeof preview);
@@ -1761,7 +1947,7 @@ static void colors_row(const ModMenu *m, char *v, unsigned n) {
     }
 }
 
-void mod_menu_row(const ModMenu *m, int row, const char *const keys[7], char *label, unsigned ln, char *value, unsigned vn) {
+void mod_menu_row(const ModMenu *m, int row, const char *const keys[8], char *label, unsigned ln, char *value, unsigned vn) {
     label[0] = value[0] = 0;
     if (row == mod_menu_button_row(m)) { snprintf(label, ln, "Open Mods Folder"); return; }
     if (!on_page(m)) {
@@ -1880,6 +2066,17 @@ void mod_menu_dialog_text(const ModMenu *m, char *out, unsigned n) {
     const ModProfile *p = shown_prof(m);
     if (p) mod_ascii(p->name, name, sizeof name);
     if (m->dialog == 5) { snprintf(out, n, "Rename profile\tName: %s_\tCancel|Rename", m->prof_text); return; }
+    if (m->dialog == 7) {
+        char typed[MOD_SLOT_NAME_MAX * 2 + 1], own[96];
+        mod_ascii(m->name_text, typed, sizeof typed);
+        mod_ascii(m->name_own, own, sizeof own);
+        const ModInfo *x = m->sel >= 0 && m->sel < m->l->n ? &m->l->mods[m->sel] : NULL;
+        char who[160] = "";
+        if (x) mod_ascii(x->name, who, sizeof who);
+        if (own[0]) snprintf(out, n, "Name of color %d\tName: %s_\n\nEmpty: \"%s\", the name %s gives it.\tCancel|Save", m->name_c + 1, typed, own, who);
+        else snprintf(out, n, "Name of color %d\tName: %s_\n\nEmpty: the game's name.\tCancel|Save", m->name_c + 1, typed);
+        return;
+    }
     if (m->dialog == 6 && p) {
         static const char *const ACT[] = {"New", "Duplicate", "Rename", "Delete", "Cancel"};
         const char *what = p->kind == PROF_OWN ? "New or Duplicate make a profile, a copy of My mods, to change without touching it."

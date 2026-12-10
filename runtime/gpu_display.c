@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "display.h"
+#include "gpu_input_display.h"
 #include "host.h"
 #include <dxgi.h>
 
@@ -53,6 +54,8 @@ static struct {
 static DisplaySettings from_file;
 static unsigned locked;
 static char ini_path[1024];
+/* The input display's settings (gpu_input_display.h): now (F10 turns it on and off) and as the file has them */
+static InputDisplaySettings idisp, idisp_file;
 
 static const char DEFAULT_INI[] =
     "; display.ini: the game's window and the pacing of its frames. Read when the game starts.\n"
@@ -121,6 +124,27 @@ static const char DEFAULT_INI[] =
     ";   vulkan: the port's own Vulkan renderer: fewer steps from the game's shaders to the graphics\n"
     ";           card (experimental).\n"
     "renderer = dxvk\n"
+    "\n"
+    "; input_display = on | off: a small panel over the game with player 1's sticks, buttons and triggers.\n"
+    ";   F10 turns it on and off while playing; the start-up menu's Controls page has all its settings.\n"
+    "input_display = off\n"
+    "; input_display_corner = bottom-left | bottom-right | top-left | top-right: where it is on the picture.\n"
+    "input_display_corner = bottom-left\n"
+    "; input_display_size = small | medium | large\n"
+    "input_display_size = medium\n"
+    "; input_display_opacity = 25-100: percent; less lets more of the game show through it.\n"
+    "input_display_opacity = 80\n"
+    "; What it shows, each on | off: input_display_deadzone the dead zone as a ring in each stick,\n"
+    ";   input_display_raw the stick as the pad reports it (white), input_display_game what the game gets\n"
+    ";   (green: past the snapback fix and the dead zone), input_display_percent their percentages,\n"
+    ";   input_display_trail where they were in the last quarter second, input_display_buttons the\n"
+    ";   console's buttons and the triggers, as the game gets them (after controllers.ini's remapping).\n"
+    "input_display_deadzone = on\n"
+    "input_display_raw = on\n"
+    "input_display_game = on\n"
+    "input_display_percent = on\n"
+    "input_display_trail = off\n"
+    "input_display_buttons = on\n"
 #endif
     "\n"
     "; menu = 1: the settings menu at every start (mode, upscale, vsync, window); 0: straight to the game.\n"
@@ -190,6 +214,7 @@ static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
         f = fopen(path, "r");
     }
     char line[256];
+    input_display_defaults(&idisp);
     while (f && fgets(line, sizeof line, f)) {
         char *s = trim(line), *eq;
         if (*s == ';' || *s == '#' || *s == '[' || !(eq = strchr(s, '='))) continue;
@@ -208,10 +233,14 @@ static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
         else if (!_stricmp(key, "menu")) cfg.menu = atoi(value) != 0;
         else if (!_stricmp(key, "scale")) parse_scale(value);
         else if (!_stricmp(key, "renderer")) parse_renderer(value);
+#ifndef _WIN32
+        else if (input_display_parse(&idisp, key, value)) {}   /* (Linux's alone: Windows has no input display) */
+#endif
         else fprintf(stderr, "[display] %s: unknown setting '%s'\n", path, key);
     }
     if (f) fclose(f);
     snprintf(ini_path, sizeof ini_path, "%s", path);
+    idisp_file = idisp;
     from_file = (DisplaySettings){cfg.mode, cfg.operation, cfg.upscale, cfg.sharpness, cfg.pacing, cfg.scale, cfg.renderer};
     if ((env = getenv("SSBU_WINDOW")) && *env) locked |= LOCK_WINDOW;
     if ((env = getenv("SSBU_PACING")) && *env) locked |= LOCK_PACING;
@@ -319,6 +348,7 @@ void display_apply(const DisplaySettings *s) {
 }
 
 char *display_ini_rewrite(const char *text, const char *defaults, int n, const char *const keys[], const char *const values[]);
+static int rewrite_ini(int n, const char *const keys[], const char *const values[]);
 
 /* The settings that differ from the file's, and no variable fixes, written into display.ini
  * (gpu_display_ini.c): whole or not at all, the first time with a copy beside it (display.ini.bak).
@@ -343,6 +373,14 @@ int display_save(const DisplaySettings *s) {
     }
     if (!(locked & LOCK_RENDERER) && s->renderer != from_file.renderer) keys[n] = "renderer", values[n++] = s->renderer == RENDERER_VULKAN ? "vulkan" : "dxvk";
     if (!n) return 1;
+    int ok = rewrite_ini(n, keys, values);
+    if (ok) from_file = *s;
+    return ok;
+}
+
+/* keys set to values in display.ini (gpu_display_ini.c), the rest of it as it was: whole or not at all, the
+ * first time with a copy beside it (display.ini.bak). 1 if written. */
+static int rewrite_ini(int n, const char *const keys[], const char *const values[]) {
     char *old = NULL;
     FILE *f = fopen(ini_path, "rb");
     if (f) {
@@ -367,11 +405,37 @@ int display_save(const DisplaySettings *s) {
         ok = ok && MoveFileExA(tmp, ini_path, MOVEFILE_REPLACE_EXISTING);
         if (!ok) DeleteFileA(tmp);
     }
-    if (ok) from_file = *s;
-    else fprintf(stderr, "[display] cannot write %s\n", ini_path);
+    if (!ok) fprintf(stderr, "[display] cannot write %s\n", ini_path);
     free(old);
     free(text);
     return ok;
+}
+
+/* ---- the input display (gpu_input_display.h; Linux) ---------------------------------------- */
+void display_input_get(InputDisplaySettings *now) { load(); *now = idisp; }
+void display_input_set(const InputDisplaySettings *s) { load(); idisp = *s; }
+
+int display_input_save(const InputDisplaySettings *s) {
+    load();
+    const char *keys[INPUT_DISPLAY_KEYS], *vp[INPUT_DISPLAY_KEYS];
+    char values[INPUT_DISPLAY_KEYS][16];
+    int n = input_display_changed(s, &idisp_file, keys, values);
+    if (!n) return 1;
+    for (int k = 0; k < n; k++) vp[k] = values[k];
+    int ok = rewrite_ini(n, keys, vp);
+    if (ok) idisp_file = *s;
+    return ok;
+}
+
+/* F10: shown or hidden from now on, and so written (input_display alone: the file's other values kept) */
+void display_input_toggle(void) {
+    load();
+    idisp.on = !idisp.on;
+    InputDisplaySettings keep = idisp_file;
+    keep.on = idisp.on;
+    display_input_save(&keep);
+    display_show_notice(idisp.on ? "Input display: on (F10)" : "Input display: off (F10)", 2000);
+    fprintf(stderr, "[display] F10: input display %s\n", idisp.on ? "on" : "off");
 }
 
 #ifdef _WIN32

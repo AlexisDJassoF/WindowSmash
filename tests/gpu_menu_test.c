@@ -29,6 +29,8 @@ void overlay_menu_over(int on) { (void)on; }
 void overlay_menu_tabs(float *x0, float *w, int *count) { *x0 = *w = 0; *count = 0; }
 void overlay_menu_dialog(const char *text, int selected) { (void)text; (void)selected; }
 void overlay_menu_dialog_rects(float r[16]) { memset(r, 0, 16 * sizeof *r); }
+void overlay_menu_keyboard(const char *rows, int sel) { (void)rows; (void)sel; }
+int overlay_menu_keyboard_rects(float r[4 * 48]) { (void)r; return 0; }
 int overlay_menu_grid(float *rects, int n, int *cols) { (void)rects; (void)n; *cols = 0; return 0; }
 int overlay_menu_actions(float r[32]) { (void)r; return 0; }
 int overlay_menu_colors(float r[32]) { (void)r; return 0; }

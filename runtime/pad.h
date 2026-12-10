@@ -4,6 +4,7 @@
  * A..DOWN (0-15) and sticks with +y up, inside a circle of radius 32767. */
 #pragma once
 #include "host.h"
+#include "gpu_input_display.h"   /* (PadView, PadTrail) */
 
 enum { PAD_SLOTS = 8 };
 
@@ -21,3 +22,7 @@ int pad_background(void);                                 /* pads work while the
 void pad_rumble(u32 slot, int side, float amplitude);
 float pad_rumble_value(u32 slot, int side);               /* what was last sent */
 int pad_describe(char *buf, int size);                    /* "1 DualSense, 2 Xbox" for the F2 panel */
+/* The input display's view of a slot's pad (player 1's only: 0 for the others), and its sticks' trail when
+ * trail is not NULL - asking for it keeps it recorded, a sample every 2 ms, for a second. Returns
+ * out->connected. */
+int pad_view(u32 slot, PadView *out, PadTrail *trail);

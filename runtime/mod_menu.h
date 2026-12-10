@@ -85,7 +85,8 @@ typedef struct ModMenu {
     int dialog, dialog_sel;   /* 1 the delete question open (0 Cancel, 1 Delete: a mod's, or the profile's when on_bar);
                                * 2 the recovery's (an option of rec_opts); 3 the normalizer's (an option of norm_opts);
                                * 4 the placement's (an option of place_opts); 5 renaming the profile (0 Cancel, 1 Rename;
-                               * the text typed in prof_text); 6 the profile's actions (an option of prof_acts) */
+                               * the text typed in prof_text); 6 the profile's actions (an option of prof_acts);
+                               * 7 naming one of the selected mod's colors (0 Cancel, 1 Save; name_c, the text in name_text) */
     /* the profile bar (host-mod-profiles), above the grid: the profiles, the one shown (its folder is l->root) */
     ModProfile profs[PROFILES_MAX];
     int nprofs, prof;
@@ -93,6 +94,11 @@ typedef struct ModMenu {
     char own_root[512];       /* My mods' folder (mods/): the profiles' are beside it */
     int prof_acts[5], nprof_acts;
     char prof_text[PROFILE_NAME_MAX + 1];   /* the rename's text */
+    int name_c;               /* dialog 7: the mod's own color named */
+    char name_text[MOD_SLOT_NAME_MAX + 1];   /* its name typed (UTF-8) */
+    char name_own[96];        /* the name its name files give it ("" none: the game's), what an empty one leaves */
+    int name_key, name_col, name_shift;   /* the on-screen keyboard's key chosen (mod_menu_keyboard's order), the column
+                                           * it came from, the letters in capitals */
     char host_profile[160];   /* netplay.ini's host_profile (the caller's; a profile renamed or deleted changes it) */
     int profiles_changed;     /* a profile made, renamed or deleted since the caller last looked (the Network page lists them again) */
     Recovery rec;             /* the recovery's: what happened last time (mod_recovery.h) */
@@ -150,14 +156,14 @@ void mod_menu_hover(ModMenu *m, int tile);
 int mod_menu_click_tile(ModMenu *m, int tile);
 void mod_menu_set_cols(ModMenu *m, int cols);
 
-/* The rows gfx_menu draws (keys: 7, the seventh the review's). The grid: '\23' (every tile, the cursor, the label), then the button. A
+/* The rows gfx_menu draws (keys: 8, the seventh the review's, the eighth naming a color). The grid: '\23' (every tile, the cursor, the label), then the button. A
  * tile's page: its colors ('\24', not in Other's), a card per mod (or a note when there are none) - the
  * open accordion's colors ('\25') under its card -, the detail (a picture beside them), then the button. keys: what the hints name - accept, delete, move, open the folder,
  * back, share (a pad's "^XS"... or a key) */
 int mod_menu_rows(const ModMenu *m);
 int mod_menu_button_row(const ModMenu *m);
 int mod_menu_selected_row(const ModMenu *m);
-void mod_menu_row(const ModMenu *m, int row, const char *const keys[7], char *label, unsigned ln, char *value, unsigned vn);
+void mod_menu_row(const ModMenu *m, int row, const char *const keys[8], char *label, unsigned ln, char *value, unsigned vn);
 /* The recovery (mod_recovery.h): after a failed session (or the safe mode) its question opens over the
  * page, on the suspect's tile - disable the suspect (chosen at first, when there is one), back to the
  * last mods that worked (those enabled since are disabled), start without mods this once
@@ -179,6 +185,11 @@ void mod_menu_dialog_text(const ModMenu *m, char *out, unsigned n);
  * buttons (which: 0 Cancel, 1 Delete): a MOD_EV_* */
 int mod_menu_click_row(ModMenu *m, int row, int on_tag);
 int mod_menu_click_dialog(ModMenu *m, int which);
+/* Naming a color (dialog 7): the on-screen keyboard, for overlay_menu_keyboard - its rows ('\n' between them,
+ * '|' between the keys: 4 of 10 characters, then Shift, Space, Erase, Save) and the key chosen; -1 none open.
+ * A click on its key k (in that order): pressed. */
+int mod_menu_keyboard(const ModMenu *m, char *out, unsigned n);
+int mod_menu_click_key(ModMenu *m, int k);
 /* A click on the detail's k-th action (in the order its hints name them) or on a page's color c (the
  * selected mod moved there: A or "place it here" leaves it) */
 int mod_menu_click_action(ModMenu *m, int k);

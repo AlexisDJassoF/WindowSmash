@@ -252,6 +252,14 @@ static void mod_keys(const char **del, const char **mv, const char **folder, con
     }
 }
 
+static const char *name_key(void) {   /* the Mods page's name of a color (MENU_NAME): a pad's right stick pressed, R */
+    switch (menu_device) {
+    case MENU_PAD_PS: return "R3";
+    case MENU_PAD_XBOX: case MENU_PAD_NINTENDO: return "RS";
+    default: return "R";
+    }
+}
+
 static const char *review_key(void) {   /* the Mods page's check (MENU_REVIEW): a pad's Select button, N */
     switch (menu_device) {
     case MENU_PAD_XBOX: return "View";
@@ -333,7 +341,7 @@ static int scripted_input(double since, int *event, int *ch) {
     at = end ? end + 1 : "";
     static const struct { const char *name; int event; } K[] = {
         {"up", MENU_UP}, {"down", MENU_DOWN}, {"left", MENU_LEFT}, {"right", MENU_RIGHT}, {"accept", MENU_ACCEPT}, {"back", MENU_BACK}, {"start", MENU_START},
-        {"tab", MENU_TAB}, {"tabprev", MENU_TAB_PREV}, {"delete", MENU_DELETE}, {"folder", MENU_FOLDER}, {"move", MENU_MOVE}, {"share", MENU_SHARE}};
+        {"tab", MENU_TAB}, {"tabprev", MENU_TAB_PREV}, {"delete", MENU_DELETE}, {"folder", MENU_FOLDER}, {"move", MENU_MOVE}, {"share", MENU_SHARE}, {"name", MENU_NAME}};
     *ch = 0;
     if (!strncmp(key, "char", 4) && key[4]) { *event = MENU_CHAR; *ch = key[5]; return 1; }
     for (size_t i = 0; i < sizeof K / sizeof K[0]; i++)
@@ -713,8 +721,16 @@ void menu_run(void) {
             if (ev == MENU_PADKEY) continue;
             if (page == P_MODS && (mm.dialog || mm.moving) && ev != MENU_CLICK) {   /* (the question, or a move: theirs, Esc too) */
                 m.touched = 1;
+                if (mm.dialog == 7 && ev == MENU_ACCEPT && menu_device == MENU_KEYS) ev = MENU_START;   /* (Enter saves what is typed; A, the key chosen) */
                 if (ev != MENU_TAB && ev != MENU_TAB_PREV && mod_menu_event(&mm, ev, in.x) == MOD_EV_NO_MODS) start_without_mods();
                 continue;
+            }
+            if (page == P_MODS && mm.dialog == 7 && ev == MENU_CLICK) {   /* (the on-screen keyboard's keys) */
+                float kr[4 * 48];
+                int nk = overlay_menu_keyboard_rects(kr), hit = -1;
+                for (int k = 0; k < nk && hit < 0; k++)
+                    if (in.x >= kr[k * 4] && in.x < kr[k * 4] + kr[k * 4 + 2] && in.y >= kr[k * 4 + 1] && in.y < kr[k * 4 + 1] + kr[k * 4 + 3]) hit = k;
+                if (hit >= 0) { m.touched = 1; mod_menu_click_key(&mm, hit); continue; }
             }
             if (page == P_MODS && mm.dialog && ev == MENU_CLICK) {
                 m.touched = 1;
@@ -727,7 +743,7 @@ void menu_run(void) {
                     }
                 continue;
             }
-            if ((ev == MENU_DELETE || ev == MENU_FOLDER || ev == MENU_MOVE || ev == MENU_SHARE || ev == MENU_REVIEW) && page != P_MODS) continue;
+            if ((ev == MENU_DELETE || ev == MENU_FOLDER || ev == MENU_MOVE || ev == MENU_SHARE || ev == MENU_REVIEW || ev == MENU_NAME) && page != P_MODS) continue;
             if (ev == MENU_CLICK) {
                 int tab = page == P_DISPLAY ? title_click(rects, ROWS, (float)in.x, (float)in.y)
                         : page == P_NETWORK ? title_click(nrects, NROWS, (float)in.x, (float)in.y)
@@ -816,7 +832,7 @@ void menu_run(void) {
         int network = page == P_NETWORK || nm.s.mode == NET_MODE_JOIN;
         if (network && !searching) { net_discover_start(); searching = 1; }
         if (network && seconds() - refreshed >= 0.5) { refreshed = seconds(); net_refresh(&nm); }
-        menu_typing = (page == P_NETWORK && net_menu_text_row(&nm)) || (page == P_MODS && mm.dialog == 5);   /* (a profile's name typed) */
+        menu_typing = (page == P_NETWORK && net_menu_text_row(&nm)) || (page == P_MODS && (mm.dialog == 5 || mm.dialog == 7));   /* (a profile's or a color's name typed) */
         if (!strcmp(ml.root, mods_root)) mod_gameplay_warning(&ml, nm.mods_warn, sizeof nm.mods_warn);   /* (the Network page: My mods' that can desync online play) */
         if (mm.profiles_changed != profiles_seen) {   /* (a profile made, renamed or deleted on the Mods page: the Room mods row's list again) */
             profiles_seen = mm.profiles_changed;
@@ -885,7 +901,7 @@ void menu_run(void) {
             }
             const char *del, *mv, *folder, *share;
             mod_keys(&del, &mv, &folder, &share);
-            const char *keys[7] = {accept, del, mv, folder, back, share, review_key()};
+            const char *keys[8] = {accept, del, mv, folder, back, share, review_key(), name_key()};
             int rows = mod_menu_rows(&mm);
             static char mlabels[MENU_MAX_ROWS + 1][40], mvalues[MENU_MAX_ROWS + 1][2048], mdetail[4096];
             const char *labels[MENU_MAX_ROWS + 1], *vp[MENU_MAX_ROWS + 1];
@@ -906,6 +922,9 @@ void menu_run(void) {
             if (mm.dialog == 2) snprintf(footer, sizeof footer, "%s=choose\t%s=ignore", accept, back);
             else if (mm.dialog == 3) snprintf(footer, sizeof footer, "%s=choose\t%s=as %s, this time", accept, back, mm.norm_summary ? "they are" : "it is");
             else if (mm.dialog == 5) snprintf(footer, sizeof footer, "Type the profile's name\t%s=choose\t%s=cancel", accept, back);
+            else if (mm.dialog == 7 && menu_device == MENU_KEYS) snprintf(footer, sizeof footer, "Type the color's name (empty: the mod's own)\tEnter=save\tEsc=cancel");
+            else if (mm.dialog == 7)
+                snprintf(footer, sizeof footer, "D-pad=a key\t%s=press it\t%s=erase\t%s=space\t%s=save\t%s=cancel", accept, del, folder, start, back);
             else if (mm.dialog) snprintf(footer, sizeof footer, "%s=choose\t%s=cancel", accept, back);
             else if (mm.moving == MOVING_COLOR)   /* (one of its colors alone) */
                 snprintf(footer, sizeof footer, "%s=choose where this color goes\t%s=place it\t%s=cancel", menu_device == MENU_KEYS ? "< >" : "D-pad", accept, back);
@@ -920,9 +939,13 @@ void menu_run(void) {
                 char q[1400];
                 mod_menu_dialog_text(&mm, q, sizeof q);
                 overlay_menu_dialog(q, mm.dialog_sel);
+                char kb[400];
+                int key = mod_menu_keyboard(&mm, kb, sizeof kb);
+                overlay_menu_keyboard(key >= 0 ? kb : NULL, key);
             }
             int drew = gfx_menu(tabs, rows, labels, vp, shown, mod_menu_selected_row(&mm), mod_menu_button_row(&mm), footer, (float *)mrects, &mvalue_x);
             overlay_menu_dialog(NULL, 0);
+            overlay_menu_keyboard(NULL, -1);
             if (grid) {   /* (the columns the window's width gave: the D-pad's up and down, the cursor's rows) */
                 float r[4];
                 int cols;
