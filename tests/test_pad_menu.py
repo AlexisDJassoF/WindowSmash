@@ -23,7 +23,8 @@ class PadMenuTests(unittest.TestCase):
         cls.exe = Path(cls.temp.name) / 'pad_menu_test'
         flags = ['-O1', '-w', '-D_GNU_SOURCE', '-I', str(ROOT / 'runtime'), '-I', str(ROOT / 'runtime/linux/include'),
                  '-I', str(DXVK_INCLUDE / 'windows'), '-I', str(DXVK_INCLUDE / 'directx')]
-        r = subprocess.run([CC, *flags, str(ROOT / 'tests/pad_menu_test.c'), str(ROOT / 'runtime/pad_menu.c'), '-o', str(cls.exe)],
+        r = subprocess.run([CC, *flags, str(ROOT / 'tests/pad_menu_test.c'), str(ROOT / 'runtime/pad_menu.c'),
+                            str(ROOT / 'runtime/gpu_input_display.c'), '-lm', '-o', str(cls.exe)],
                            capture_output=True, text=True)
         if r.returncode:
             raise AssertionError(f'compiling the test failed:\n{r.stdout}{r.stderr}')
@@ -125,8 +126,9 @@ class PadMenuTests(unittest.TestCase):
 
     def test_play(self):
         self.assertEqual(self.run_menu('u' + 'a')['plays'], '1')   # (up from Face buttons: around to Play)
-        out = self.run_menu('Nua')   # (no Play row: up from Face buttons is Reset)
-        self.assertEqual((out['row'], out['plays']), ('Reset to defaults', '0'))
+        out = self.run_menu('Nu')   # (no Play row: up from Face buttons is the input display's row, then Reset)
+        self.assertEqual((out['row'], out['plays']), ('Input display', '0'))
+        self.assertEqual(self.run_menu('Nuu')['row'], 'Reset to defaults')
 
     def test_saved_keeps_the_rest(self):
         self.ini.write_text('; mine\n[general]\nkeyboard_player = 2\n\n[device default]\n; note\nlayout = positional\nZL = leftshoulder\n\n[device ps5]\nrumble = 60\n')
@@ -151,6 +153,37 @@ class PadMenuTests(unittest.TestCase):
         self.assertNotIn('\ndeadzone = ', text)   # (the old key: one per stick now)
         self.assertEqual(self.run_menu('')['deadzone'], 'Left 0%, right 5%')
         self.assertEqual(text.count('[device default]'), 1)
+
+    def test_input_display_page(self):
+        out = self.run_menu('Nu')
+        self.assertEqual((out['id_row'], out['id_shown'], out['input_display']), ('Off (F10 in the game)', '0', '0'))
+        out = self.run_menu('Nua')   # (Enter opens its page; > does too)
+        self.assertEqual((out['row'], out['input_display'], out['id_shown'], out['takes_back'], out['a_shown']), ('In the game', '1', '1', '1', '0'))
+        self.assertEqual(self.run_menu('Nur')['input_display'], '1')
+        out = self.run_menu('Nuaa')   # (on)
+        self.assertEqual((out['in_game'], out['id_row']), ('On - F10 hides it', 'On, Bottom left'))
+        out = self.run_menu('Nuad' + 'r' + 'd' + 'l' + 'd' + 'll')   # (corner >, size <, opacity - 10)
+        self.assertEqual((out['corner'], out['size'], out['opacity']), ('Bottom right', 'Small', '70%'))
+        self.assertEqual(self.run_menu('Nuadl')['corner'], 'Top right')   # (around)
+        self.assertEqual(self.run_menu('Nuaddd' + 'l' * 20)['opacity'], '25%')   # (at least 25)
+        self.assertEqual(self.run_menu('Nuaddd' + 'r' * 20)['opacity'], '100%')
+        out = self.run_menu('Nua' + 'dddd' + 'a' + 'da' + 'da' + 'da' + 'da' + 'da')   # (each on / off row: Enter flips it)
+        self.assertEqual((out['ring'], out['raw'], out['game_dot'], out['percent'], out['trail'], out['buttons']), ('Off', 'Off', 'Off', 'Off', 'On', 'Off'))
+        out = self.run_menu('Nuab')   # (Back: Controls again, on its row)
+        self.assertEqual((out['row'], out['input_display'], out['takes_back']), ('Input display', '0', '0'))
+        out = self.run_menu('Nua' + 'd' * 10 + 'a')   # (Back's row)
+        self.assertEqual((out['row'], out['input_display']), ('Input display', '0'))
+
+    def test_input_display_preview(self):
+        out = self.run_menu('X')
+        connected, name, raw, game, buttons = out['view'].split(',')
+        self.assertEqual((connected, name, raw, game), ('1', 'Test pad', '16384', '16384'))
+        bits = int(buttons)   # (RB: R, LT past the threshold: ZL - as the game gets them)
+        self.assertEqual(bits, 1 << 7 | 1 << 8)
+        out = self.run_menu('darr' + 'b' + 'X')   # (a 10% dead zone on the left stick: 50% becomes 44%)
+        game = int(out['view'].split(',')[3])
+        self.assertTrue(abs(game - round((16384 - 3276.7) / (32767 - 3276.7) * 32767)) <= 1, game)
+        self.assertEqual(self.run_menu('dddaktX')['view'].split(',')[4], str(1 << 0 | 1 << 7 | 1 << 8))   # (LT also on A now)
 
     def test_old_single_dead_zone(self):
         self.ini.write_text('[device default]\ndeadzone = 20\ndeadzone_right = 30\n')

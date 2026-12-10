@@ -869,6 +869,26 @@ class ModMenuTests(unittest.TestCase):
         self.assertEqual(out['rows'][2], 'Open Mods Folder: ')
         self.assertEqual(self.run_menu('dddddddd')['sel'], '(button)')
 
+    def test_each_color_says_which_mods_are_there(self):
+        # (list order: the one the game shows first; the selected one's marked '\\35'; '\\37' between, '\\36' between colors)
+        self.mod('Floragato', ['fighter/ness/model/body/c01/model.numdlb'])
+        self.mod('Sonic over Ness - v2 (c01, c05)', ['fighter/ness/model/body/c01/model.numdlb', 'fighter/ness/model/body/c05/model.numdlb'])
+        self.mod('Ness - c06 - Mother 3 Ness v1.0.2', ['fighter/ness/model/body/c06/model.numdlb'])
+        self.mod('Skull Kid', ['fighter/ness/model/body/c01/model.numdlb'])
+        self.mod('Panda|Ness', ['fighter/ness/model/body/c03/model.numdlb'])
+        def who(script):
+            row = self.run_menu('Tness;' + script)['rows'][0]
+            return [c.split('\\37') if c else [] for c in row.split('|^', 1)[1].split('|~')[0].split('\\36')]
+        got = who('')   # (Floragato selected: the first card)
+        self.assertEqual(len(got), 8)
+        self.assertEqual(got[1], ['\\35Floragato', 'Skull Kid', 'Sonic'])
+        self.assertEqual(got[3], ['Panda/Ness'])   # (no '|' in a name: the field's separator)
+        self.assertEqual(got[5], ['Sonic'])
+        self.assertEqual(got[6], ['Mother 3'])   # (short: what every mod of the page has left out)
+        self.assertEqual((got[0], got[7]), ([], []))
+        got = who('dd')   # (two cards down: Panda|Ness's)
+        self.assertEqual((got[1], got[3]), (['Floragato', 'Skull Kid', 'Sonic'], ['\\35Panda/Ness']))
+
     def test_pictures_keys(self):
         """The keys of the pictures the view asks gpu_menu_pics.h for: the game's in data.arc, a mod's own"""
         self.mod('Frieren', ['fighter/palutena/model/body/c03/model.numdlb', 'ui/replace/chara/chara_2/chara_2_palutena_03.bntx',
@@ -877,8 +897,9 @@ class ModMenuTests(unittest.TestCase):
         out = self.run_menu('Tpalutena;')
         colors = out['rows'][0].split('|')
         self.assertEqual(colors[2:4], ['0', 'palutena'])
-        icons = colors[4:]
+        icons = colors[4:12]
         self.assertEqual(len(icons), 8)
+        self.assertTrue(colors[12].startswith('^'), colors[12])   # (then who is in each color)
         self.assertTrue(icons[3].startswith('file:') and icons[3].endswith('/Frieren/ui/replace/chara/chara_2/chara_2_palutena_03.bntx'), icons[3])
         self.assertEqual(icons[5], '')   # (Model only brings no icon: the game's)
         card = out['rows'][1].rsplit(' | ', 1)[0]   # (then its colors in an accordion: none)

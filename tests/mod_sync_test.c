@@ -119,6 +119,7 @@ int main(int argc, char **argv) {
         h.share = 1;
         h.rate = (v = getenv("RATE")) ? atol(v) : 64L << 20;
         snprintf(h.mods, sizeof h.mods, "%s", mods);
+        if ((v = getenv("HOST_VERSION"))) { h.version.time = strtoull(v, NULL, 10); memset(h.version.id, atoi(strchr(v, ',') + 1), 16); }   /* "<time>,<id byte>" */
         mod_host_set(&h);
     }
     mod_ask(lobby ? HOST_IP : BCAST, lobby);   /* (the lobby: the network's host, asked by its address) */
@@ -127,7 +128,18 @@ int main(int argc, char **argv) {
     uint32_t from = 0;
     char err[160];
     int s;
+    if ((v = getenv("MY_VERSION"))) {
+        ModVersion me = {strtoull(v, NULL, 10), {0}};
+        memset(me.id, atoi(strchr(v, ',') + 1), 16);
+        mod_sync_set_version(&me);
+    }
     while ((s = mod_ask_state(&m, &hash, &from, err, sizeof err)) == MQ_ASKING) mod_sleep(10);
+    {   /* the host's version, and how it stands to this one's (as mod_room.c's check_version) */
+        ModVersion hv;
+        int has = mod_ask_host_version(&hv);
+        int k = has || s == MQ_GOT || s == MQ_BAD ? mod_version_compare(mod_sync_version(), has ? &hv : NULL) : MV_UNKNOWN;
+        printf("version %d %llu %d\n", has, has ? (unsigned long long)hv.time : 0ull, k);
+    }
     printf("manifest %d %d %d %llu %llu %s\n", s, s == MQ_GOT ? m.nmods : 0, s == MQ_GOT ? m.nfiles : 0,
            s == MQ_GOT ? (unsigned long long)m.bytes : 0ull, (unsigned long long)(mod_now_ms() - started), err);
     if (s != MQ_GOT) return 0;

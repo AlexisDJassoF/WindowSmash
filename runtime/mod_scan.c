@@ -815,6 +815,13 @@ static void read_slots(ModList *l) {
             l->mods[cur].no_share = !strncmp(v, "false", 5);
             continue;
         }
+        if (!strncmp(line, "order", 5) && (line[5] == ' ' || line[5] == '=')) {   /* order = 3 (a room's: the host's order) */
+            const char *v = line + 5;
+            while (*v == ' ' || *v == '=') v++;
+            long o = strtol(v, NULL, 10);
+            l->mods[cur].order = o > 0 && o < 100000 ? (int)o : 0;
+            continue;
+        }
         char f[64], from[16], to[16];
         int nc;
         char nm[MOD_SLOT_NAME_MAX + 1];
@@ -957,6 +964,11 @@ static void find_conflicts(ModList *l) {
 }
 
 static int by_key(const void *a, const void *b) { return strcasecmp(((const ModInfo *)a)->key, ((const ModInfo *)b)->key); }
+static int by_order(const void *a, const void *b) {   /* (the ones with an order first, by it; then by key) */
+    const ModInfo *x = a, *y = b;
+    unsigned ox = x->order > 0 ? (unsigned)x->order : ~0u, oy = y->order > 0 ? (unsigned)y->order : ~0u;
+    return ox != oy ? (ox < oy ? -1 : 1) : by_key(a, b);
+}
 
 int mod_scan(ModList *l, const char *root) {
     mod_list_free(l);
@@ -1000,6 +1012,9 @@ int mod_scan(ModList *l, const char *root) {
     closedir(d);
     qsort(l->mods, (size_t)l->n, sizeof l->mods[0], by_key);
     read_slots(l);
+    int ordered = 0;
+    for (int i = 0; i < l->n; i++) ordered |= l->mods[i].order > 0;
+    if (ordered) qsort(l->mods, (size_t)l->n, sizeof l->mods[0], by_order);   /* (a room's: the host's order - the first mod wins where two clash) */
     find_overlaps(l);
     find_conflicts(l);
     return 1;
@@ -1718,13 +1733,13 @@ static int model_folders_once(ModArcFile *v, int n) {
     return w;
 }
 
-int mod_load_list(const ModList *l, ModArcFile **out) {
+static int load_list(const ModList *l, ModArcFile **out, ModNames *shared, int own_names) {
     *out = NULL;
     int n = 0, cap = 0;
     ModArcFile *v = NULL;
     /* the fighters' names per color (mod-per-slot-names): the mods' name files read, not loaded; made into
      * the game's msg_name and ui_chara_db after them all (without the game's files: the game's names). */
-    ModNames *names = mod_names_on() ? mod_names_new() : NULL;
+    ModNames *names = own_names ? (mod_names_on() ? mod_names_new() : NULL) : shared;
     for (int i = 0; i < l->n; i++) {
         if (!l->mods[i].enabled) continue;
         if (l->mods[i].all_colors && !l->mods[i].colors) {   /* (every color off: as if disabled) */
@@ -1852,7 +1867,7 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
         free(nf);
         mod_names_add(names, l, m);   /* (as loaded: its colors moved, the ones off left out) */
     }
-    mod_names_finish(names, l, &v, &n, &cap);
+    if (own_names) mod_names_finish(names, l, &v, &n, &cap);
     n = model_folders_once(v, n);
     /* each path once: the first mod in order (a stable pass: the list is in mod order) */
     int w = 0;
@@ -1872,6 +1887,9 @@ int mod_load_list(const ModList *l, ModArcFile **out) {
     *out = v;
     return w;
 }
+
+int mod_load_list(const ModList *l, ModArcFile **out) { return load_list(l, out, NULL, 1); }
+int mod_load_list_names(const ModList *l, ModArcFile **out, ModNames *names) { return load_list(l, out, names, 0); }
 
 /* A fighter's sound served at dest (sound/bank/fighter_voice/vc_..., sound/bank/fighter/se_...): the length
  * of its name without the extension, and 1 its samples (.nus3audio) or 2 its bank (.nus3bank); 0 not one */
@@ -2223,6 +2241,7 @@ int mod_open_folder(const char *path) { (void)path; return 0; }
 int mod_set_shared(ModList *l, int i, int on, char *err, size_t n) { (void)l; (void)i; (void)on; snprintf(err, n, "Not on Windows"); return 0; }
 int mod_slots_save(const ModList *l) { (void)l; return 0; }
 int mod_load_list(const ModList *l, ModArcFile **out) { (void)l; *out = NULL; return 0; }
+int mod_load_list_names(const ModList *l, ModArcFile **out, struct ModNames *names) { (void)l; (void)names; *out = NULL; return 0; }
 void mod_load_free(ModArcFile *files, int n) { (void)n; free(files); }
 void mod_load_bank_ids(ModArcFile *v, int w) { (void)v; (void)w; }
 int mod_load_audio_pairs(ModArcFile *v, int w) { (void)v; return w; }

@@ -3,8 +3,9 @@
  *   <host>/<mod>/...            to look at: each host's mods as folders (mod_cache_views)
  *   .blobs/<sha256>             each file once, whichever hosts use it (mod_fetch.h writes them)
  *   .hosts/<host_id>/host.toml  a host's: its name, when it was last joined, its manifest's hash, and
- *                              each of its mods - id, name, kind, the colors it is moved to, whether
- *                              the host still has it, and its files (data.arc path -> SHA-256)
+ *                              each of its mods - id, name, kind, the colors it is moved to, the names
+ *                              the host gave its colors, whether the host still has it, and its files
+ *                              (data.arc path -> SHA-256)
  *
  * A host's mods are a "room set" the game loads in place of (mirror) or under (overlay) the player's
  * own (mod_room_load_list) - never copied into mods/, whose folders are never touched. When the host
@@ -33,6 +34,7 @@ typedef struct HostMod {
     signed char to[MOD_COLORS];
     int first, nfiles;
     char *plan;                /* the corrections the host plays it with (ManiMod.plan), malloc'd; NULL none */
+    char *names;               /* the names the host gave its colors (ManiMod.names), malloc'd; NULL none */
 } HostMod;
 typedef struct HostIndex {
     uint64_t host_id;

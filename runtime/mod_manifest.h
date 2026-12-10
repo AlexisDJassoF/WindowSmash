@@ -22,7 +22,10 @@
  * the mods first, then all the files, a mod's after the one before's. Version 3 (only when some mod has
  * corrections: a host with none sends version 2, as before) then has, for each mod in order, its
  * corrections (openspec change mod-normalizer, room-mod-normalization): length u16, then lines
- * "<fix> <rule> <path> <served>" (mod_normalize.h's mod_plan_text) - the same paths rules as files. mani_parse takes nothing it
+ * "<fix> <rule> <path> <served>" (mod_normalize.h's mod_plan_text) - the same paths rules as files. Version 4 (only
+ * when some mod has names its player gave its colors, windowsmash.toml's <f>.c0X.name) then has, for each mod in
+ * order, those names: length u16, then lines "<color> <name>" (its own color 0-7, the name in UTF-8, at most
+ * MOD_SLOT_NAME_MAX bytes, no control character). mani_parse takes nothing it
  * has not checked: a manifest cut short or with a wrong count is refused whole; a mod with a path
  * outside the allowed ones, a size past the limits, an id that is not its files' is dropped (why:
  * ManiMod.why) and the rest kept. */
@@ -32,7 +35,8 @@
 
 #include "mod_scan.h"
 
-#define MANI_VERSION 3          /* (the highest read; 2 is sent when no mod has corrections) */
+#define MANI_VERSION 4          /* (the highest read; 2 is sent when no mod has corrections or names, 3 with corrections only) */
+#define MANI_NAMES_MAX (MOD_COLORS * (MOD_SLOT_NAME_MAX + 3))   /* a mod's names' text, at most */
 #define MANI_PLAN_MAX 8192      /* a mod's corrections' text, at most */
 #define MANI_MODS 255           /* (the encoding's mods u8: its most) */
 #define MANI_FILES 20000
@@ -64,6 +68,7 @@ typedef struct ManiMod {
     uint64_t bytes;
     char why[96];           /* mani_parse: why it was dropped ("" kept) */
     char *plan;             /* the corrections the host plays it with (mod_plan_text), malloc'd; NULL none */
+    char *names;            /* the names the host gave its colors: "<color> <name>\n" lines, malloc'd; NULL none */
 } ManiMod;
 
 typedef struct Manifest {
@@ -100,6 +105,13 @@ uint64_t mani_hash(const uint8_t *bytes, size_t n);   /* the manifest's hash: it
  * 0 refused (why in err) */
 int mani_parse(Manifest *m, const uint8_t *bytes, size_t n, int lobby, char *err, size_t en);
 void mani_free(Manifest *m);
+/* A deep copy of m (its files' src left out); on no memory, one without mods */
+Manifest mani_copy(const Manifest *m);
+/* A mod's colors' names ("<color> <name>" lines, the color 0-7): only good lines, each color once (the first),
+ * names trimmed to whole UTF-8 characters. malloc'd, NULL none good */
+char *mani_names_clean(const char *text, size_t n);
+/* x's names (the ones it loads: not left out) as mani_names_clean's text, malloc'd; NULL none */
+char *mani_names_of(const ModInfo *x);
 
 /* Every data file of every mod of l, enabled or not, with its hash and where it is (src): what
  * who joins already has, to copy instead of fetching. *out malloc'd (mani_free_files); the count. */

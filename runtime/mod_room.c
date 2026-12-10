@@ -34,6 +34,8 @@ static FetchFile *queue;
 static FetchOrigin *origins;
 static int nqueue, norigins, reachable;
 static char cache[600], blobs[700], note[240], status_line[200];
+static char version_note[240];   /* (the host's WindowSmash and this one's: which is older; "" the same, or not known) */
+static int version_told;         /* (shown over the game once) */
 static volatile int pending, pending_lobby;
 static volatile uint32_t pending_host;
 static int failed_mods;
@@ -109,6 +111,7 @@ static void clear(void) {   /* (lock held) what the last host left */
     queue = NULL, origins = NULL, nqueue = norigins = 0;
     failed_mods = 0;
     note[0] = status_line[0] = 0;
+    version_note[0] = 0, version_told = 0;
     prepared = 0;
     overwrites = hosted_with = 0;
 }
@@ -254,6 +257,30 @@ static void fetch_done(int cancelled) {
     stage = RM_READY;
 }
 
+/* After the host answered (or not): its WindowSmash against this one's - who joins is told which is older
+ * (lock held). answered: the host gave its mod list (an older host says no version) */
+static void check_version(int answered) {
+    ModVersion hv;
+    int has = mod_ask_host_version(&hv);
+    if (!has && !answered) return;   /* (no answer at all: not known) */
+    const ModVersion *me = mod_sync_version();
+    int k = mod_version_compare(me, has ? &hv : NULL);
+    char mine[32], theirs[32];
+    time_t a = (time_t)me->time, b = (time_t)hv.time;
+    strftime(mine, sizeof mine, "%Y-%m-%d %H:%M", gmtime(&a));
+    if (has) strftime(theirs, sizeof theirs, "%Y-%m-%d %H:%M", gmtime(&b));
+    if (k == MV_JOIN_OLDER)
+        snprintf(version_note, sizeof version_note, "Your WindowSmash is older than the host's (yours %s, the host's %s): update it to play with the host's mods as it does", mine, theirs);
+    else if (k == MV_HOST_OLDER && has)
+        snprintf(version_note, sizeof version_note, "The host's WindowSmash is older than yours (the host's %s, yours %s): its mods may not load as they do for you", theirs, mine);
+    else if (k == MV_HOST_OLDER)
+        snprintf(version_note, sizeof version_note, "The host's WindowSmash is older than yours (yours %s): its mods may not load as they do for you", mine);
+    else if (k == MV_OTHER)
+        snprintf(version_note, sizeof version_note, "The host plays another build of WindowSmash (made at the same time as yours, %s)", mine);
+    else return;
+    fprintf(stderr, "[mods] %s\n", version_note);
+}
+
 void mod_room_tick(void) {
     mod_lock(&lock);
     if (pending && (stage == RM_IDLE || stage == RM_READY)) {
@@ -267,6 +294,7 @@ void mod_room_tick(void) {
     if (stage == RM_ASKING && !have_man && !preparing) {
         char err[160];
         int s = mod_ask_state(&man, &man_hash, &host, err, sizeof err);
+        if (s != MQ_ASKING) check_version(s == MQ_GOT || s == MQ_BAD);
         if (s == MQ_GOT) {
             have_man = 1;
             mod_ask_stop();
@@ -450,6 +478,7 @@ void mod_room_view(RoomView *v) {
         for (int i = 0; i < rec->n; i++) shown += rec->mods[i].state != RS_REMOVED;
         if (rec->files > rec->own) snprintf(v->title, sizeof v->title, "%s's room uses %d mod%s (%s to download)", host_name, shown, shown == 1 ? "" : "s", total);
         else snprintf(v->title, sizeof v->title, "%s's room uses %d mod%s", host_name, shown, shown == 1 ? "" : "s");
+        if (version_note[0]) line(v, '!', "%s", version_note);
         for (int i = 0; i < rec->n; i++) {
             const RecMod *s = &rec->mods[i];
             char w[160], sz[32];
@@ -510,6 +539,7 @@ void mod_room_view(RoomView *v) {
             snprintf(v->buttons[2], sizeof v->buttons[2], "Menu");
         } else {
             snprintf(v->title, sizeof v->title, after_kind == AFTER_READY ? "%s's room mods are here" : "%s's room mods are downloaded", host_name);
+            if (version_note[0]) line(v, '!', "%s", version_note);
             for (int i = 0; i < failed_mods; i++) line(v, 'x', "%s", failed[i]);
             line(v, 'i', lobby ? "They are used when the game starts again: you come back to the Network page, then join the room again"
                                : "They are used when the game starts again: the game restarts directly into this room with them");
@@ -521,6 +551,15 @@ void mod_room_view(RoomView *v) {
         v->sel = sel < 0 ? 0 : sel;
     }
     mod_unlock(&lock);
+}
+
+const char *mod_room_version_note(void) {
+    static char out[240];
+    mod_lock(&lock);
+    snprintf(out, sizeof out, "%s", version_told ? "" : version_note);
+    if (version_note[0]) version_told = 1;
+    mod_unlock(&lock);
+    return out;
 }
 
 const char *mod_room_note(void) {

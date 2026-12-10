@@ -89,6 +89,17 @@ class MenuPicsTests(unittest.TestCase):
         got, _ = self.run_pics(key)
         self.assertEqual(got['bar'], 'places=4')
 
+    def test_a_pages_colors_stay_while_its_mods_scroll(self):
+        # (a few mods: all in sight, the colors above them; many: the cards scroll, the colors stay on top)
+        few = dict(kv.split('=') for kv in self.run_pics('colors:3')[0]['colors'].split())
+        self.assertEqual(few['places'], '8')
+        self.assertLess(float(few['top']), float(few['first']))
+        many = dict(kv.split('=') for kv in self.run_pics('colors:40')[0]['colors'].split())
+        self.assertEqual(many['places'], '8')
+        self.assertEqual(many['top'], few['top'])
+        self.assertEqual(many['first'], '0')   # (the first card scrolled away)
+        self.assertGreater(float(many['sel']), float(many['top']))
+
 
 if __name__ == '__main__':
     unittest.main()

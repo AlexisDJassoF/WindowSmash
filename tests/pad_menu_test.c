@@ -1,7 +1,8 @@
 /* runtime/pad_menu.c without a window: tests/test_pad_menu.py builds this with it.
  *   pad_menu_test <script>   one letter each: u d l r a b (up down left right accept back),
  *                            k<0-9> (a pad's control pressed: 0-9 as PC_SOUTH.. PC_RSHOULDER, t/T the triggers),
- *                            P (a PlayStation pad drawn), W (saved). controllers.ini: SSBU_CONTROLLERS.
+ *                            P (a PlayStation pad drawn), W (saved), X (a pad held: the left stick half right,
+ *                            RB and LT pressed, for the input display's preview). controllers.ini: SSBU_CONTROLLERS.
  * Prints the page, '|' between its values. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +22,8 @@ int main(int argc, char **argv) {
     PadMenu m;
     pad_menu_init(&m, &s);
     int plays = 0;
+    unsigned long long controls = 0;
+    int triggers[2] = {0, 0};
     for (const char *p = argc > 1 ? argv[1] : ""; *p; p++) {
         switch (*p) {
         case 'u': pad_menu_event(&m, MENU_UP, 0); break;
@@ -33,6 +36,12 @@ int main(int argc, char **argv) {
         case 'P': m.kind = PK_PS; break;
         case 'N': m.no_play = 1; break;   /* (as the start-up menu has it: no Play row) */
         case 'W': pad_settings_save(&m.s); break;
+        case 'X':
+            snprintf(m.pad, sizeof m.pad, "Test pad");
+            m.axes[0] = m.game_axes[0] = 16384;
+            controls = 1ull << PC_RSHOULDER;
+            triggers[0] = 32767, triggers[1] = 1000;
+            break;
         }
     }
     char v[CROWS][512];
@@ -46,6 +55,12 @@ int main(int argc, char **argv) {
            pad_menu_visible(&m, CROW_BUTTON));
     printf("|snap_left=%s|snap_right=%s", v[CROW_SNAP_LEFT], v[CROW_SNAP_RIGHT]);
     for (int r = CROW_BUTTON; r <= CROW_BUTTON_END; r++) printf("|%s=%s", pad_menu_label(r), v[r]);
+    printf("|input_display=%d|id_row=%s|id_shown=%d|in_game=%s|corner=%s|size=%s|opacity=%s|ring=%s|raw=%s|game_dot=%s|percent=%s|trail=%s|buttons=%s",
+           m.input_display, v[CROW_INPUT_DISPLAY], pad_menu_visible(&m, CROW_ID_ON), v[CROW_ID_ON], v[CROW_ID_CORNER], v[CROW_ID_SIZE],
+           v[CROW_ID_OPACITY], v[CROW_ID_DEADZONE], v[CROW_ID_RAW], v[CROW_ID_GAME], v[CROW_ID_PERCENT], v[CROW_ID_TRAIL], v[CROW_ID_BUTTONS]);
+    PadView view;
+    pad_menu_view(&m, controls, triggers, &view);
+    printf("|view=%d,%s,%d,%d,%u", view.connected, view.name, view.raw[0], view.game[0], view.buttons);
     printf("\n");
     return 0;
 }

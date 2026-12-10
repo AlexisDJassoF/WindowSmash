@@ -200,6 +200,46 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(overlay['fighter/link/model/body/c00/model.numdlb'], 'Host Link')
         self.assertEqual(overlay['fighter/mario/param/fighter_param.prc'], 'Host Physics')   # (never the player's own params)
 
+    def test_the_hosts_order_wins_where_two_of_its_mods_clash(self):
+        # (the view's folders are the mods' names, Abe before Zed; the host plays Zed first - its own folders' order)
+        self.accept([skin('Zed', 'mario', 3, b'zed'), skin('Abe', 'mario', 3, b'abe')])
+        self.assertEqual(self.load(A, 'mirror')['fighter/mario/model/body/c03/model.numdlb'], 'Zed')
+
+    def test_the_names_the_host_gave_its_colors_are_shown_here(self):
+        from test_mod_names import FIGHTERS, chara_db, game_names, msbt
+        game = self.dir / 'game'
+        for path, data in (('ui/message/msg_name+us_en.msbt', msbt(game_names())), ('ui/param/database/ui_chara_db.prc', chara_db(FIGHTERS))):
+            (game / path).parent.mkdir(parents=True, exist_ok=True)
+            (game / path).write_bytes(data)
+        (self.dir / 'cache/mods').mkdir(parents=True, exist_ok=True)
+        self.own_mod('My Ness', 'fighter/ness/model/body/c04/model.numdlb')
+        (self.own / 'windowsmash.toml').write_text('[mod."My Ness"]\nness.c04.name = "Lucas Jr"\n')
+        self.accept([{**skin('Host Ganon', 'ganon', 6, b'smoke'), 'names': '6 Big "Smoke"\n'}])
+        kept = (self.cache / '.hosts' / f'{A:016x}' / 'host.toml').read_text()
+        self.assertIn('slot_name = "6 Big \\"Smoke\\""', kept)   # (kept for the next time: read back the same)
+        self.assertIn('ganon.c06.name = "Big \\"Smoke\\""', (self.cache / 'Alexis' / 'windowsmash.toml').read_text())
+
+        def load(mode):
+            r = subprocess.run([str(self.exe), 'load', str(self.cache), f'{A:016x}', mode, str(self.own)],
+                               capture_output=True, text=True, timeout=60, env={**os.environ, 'TEST_GAME': str(game)})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            msg = [l for l in r.stdout.splitlines() if l.startswith('load ui/message/msg_name.msbt ')]
+            return msg, r.stderr
+
+        msg, log = load('mirror')
+        self.assertEqual(len(msg), 1)
+        self.assertIn('Ganondorf\'s color 7 named "Big "Smoke"" (the name you gave it)', log)
+        self.assertNotIn('Lucas Jr', log)
+        msg, log = load('overlay')   # (the player's names and the host's in one msg_name)
+        self.assertEqual(len(msg), 1)
+        self.assertIn('Ganondorf\'s color 7 named "Big "Smoke"" (the name you gave it)', log)
+        self.assertIn('Ness\'s color 5 named "Lucas Jr" (the name you gave it)', log)
+        made = list((self.dir / 'cache/mods/names').rglob('msg_name.msbt'))
+        self.assertEqual(len(made), 1)
+        data = made[0].read_bytes()
+        self.assertIn('Big "Smoke"'.encode('utf-16-le'), data)
+        self.assertIn('Lucas Jr'.encode('utf-16-le'), data)
+
     def test_a_missing_blob_is_left_out(self):
         self.accept([skin('Host Mario', 'mario', 3, b'host mario')])
         for b in (self.cache / '.blobs').iterdir():
@@ -213,7 +253,8 @@ class CacheTests(unittest.TestCase):
         self.assertEqual((view / 'Link Dark' / 'fighter/link/model/body/c05/model.numdlb').read_bytes(), b'dark' * 100)   # (as the mod has it)
         self.assertIn('display_name = "Link Dark"', (view / 'Link Dark' / 'info.toml').read_text())
         slots = (view / 'windowsmash.toml').read_text()   # (the room's configuration: the host's colors)
-        self.assertIn('[mod."Link Dark"]\nlink.c00 = "c00"', slots)
+        self.assertIn('[mod."Link Dark"]\norder = 1\nlink.c00 = "c00"', slots)   # (its place in the host's order)
+        self.assertIn('[mod."Pikachu_Ice"]\norder = 2\n', slots)
         self.assertIn('link.c05 = "c06"', slots)
         self.assertTrue((view / 'Pikachu_Ice' / 'fighter/pikachu/model/body/c04/model.numdlb').exists())
         blob = self.cache / '.blobs' / hashlib.sha256(b'ice').hexdigest()

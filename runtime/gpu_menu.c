@@ -195,6 +195,8 @@ volatile int menu_device;
 char menu_pad_name[96];
 volatile int menu_axes[4], menu_listening, menu_sticks_still, menu_stick_free, menu_pad_kind_seen = MENU_PAD_XBOX;
 volatile int menu_snapback[2], menu_axes_game[4], menu_snap_count[2];
+volatile unsigned long long menu_controls;
+volatile int menu_triggers[2];
 
 void menu_input(int event, int x, int y) {
     AcquireSRWLockExclusive(&queue_lock);
@@ -659,6 +661,11 @@ void menu_run(void) {
     PadMenu pm;
     pad_menu_init(&pm, &ps);
     pm.no_play = 1;
+    {
+        InputDisplaySettings ids;   /* (the input display's page: display.ini's) */
+        display_input_get(&ids);
+        pad_menu_set_display(&pm, &ids);
+    }
     static ModList ml;   /* (big: not on the stack) */
     static ModMenu mm;
     char mods_root[512];
@@ -852,7 +859,7 @@ void menu_run(void) {
             pm.snap_flash[side] = flashed[side] > 0 && seconds() - flashed[side] < 1.0;
         }
         menu_listening = page == P_CONTROLS && pm.listening;
-        menu_sticks_still = page == P_CONTROLS && pm.dead_zones;
+        menu_sticks_still = page == P_CONTROLS && (pm.dead_zones || pm.input_display);
         {   /* the Mods grid: the left stick moves its cursor (after the snapback fix, through the left dead zone) */
             static double stepped;
             double now = seconds(), dt = stepped > 0 ? now - stepped : 0;
@@ -870,7 +877,8 @@ void menu_run(void) {
         device_keys(&accept, &back, &pages);
         const char *start = start_key();
         int keys = menu_device == MENU_KEYS;
-        int changed = menu_changed(&m) || net_changed(&nm) || memcmp(&pm.s, &pm.initial, sizeof pm.s) || mods_print(&ml) != mods_opened;
+        int changed = menu_changed(&m) || net_changed(&nm) || memcmp(&pm.s, &pm.initial, sizeof pm.s) ||
+                      memcmp(&pm.idisp, &pm.idisp_initial, sizeof pm.idisp) || mods_print(&ml) != mods_opened;
         char play[48];
         menu_play_label(menu_device, changed, play, sizeof play);
         double left = m.deadline - seconds();
@@ -879,7 +887,7 @@ void menu_run(void) {
         else if (page == P_CONTROLS && pm.listening) snprintf(footer, sizeof footer, "!Press a button on the pad\t%s=cancel", keys ? "Esc" : back);
         else if (page == P_CONTROLS && pm.testing)
             snprintf(footer, sizeof footer, "%s=dead zone\t%s=stop the test", keys ? "< >" : "D-pad", back);
-        else if (page == P_CONTROLS && pm.dead_zones)
+        else if (page == P_CONTROLS && (pm.dead_zones || pm.input_display))
             snprintf(footer, sizeof footer, "%s%s=select\t%s=back to Controls", keys ? "" : "D-pad=move\t", accept, back);
         else if (page == P_CONTROLS && pad_menu_row_button(pm.row) >= 0)
             snprintf(footer, sizeof footer, "%s=assign by pressing\t%s=play", accept, start);
@@ -963,7 +971,19 @@ void menu_run(void) {
                 vp[r] = values[r];
                 shown[r] = pad_menu_visible(&pm, r);
             }
-            if (!gfx_menu(tabs, CROWS, labels, vp, shown, pm.row, CROW_PLAY, footer, (float *)prects, &pvalue_x)) Sleep(30);
+            static PadView view;   /* (the input display's page: its preview, as F10 shows it in the game) */
+            static PadTrail trail;
+            static PadTrailRing ring;
+            if (pm.input_display) {
+                int triggers[2] = {menu_triggers[0], menu_triggers[1]};
+                pad_menu_view(&pm, menu_controls, triggers, &view);
+                pad_trail_push(&ring, view.raw, view.game);   /* (a sample a frame: enough to see) */
+                pad_trail_copy(&ring, &trail);
+                overlay_menu_input_preview(&view, pm.idisp.trail ? &trail : NULL, &pm.idisp);
+            } else pad_trail_clear(&ring);
+            int drew = gfx_menu(tabs, CROWS, labels, vp, shown, pm.row, CROW_PLAY, footer, (float *)prects, &pvalue_x);
+            overlay_menu_input_preview(NULL, NULL, NULL);
+            if (!drew) Sleep(30);
         } else if (page == P_DISPLAY) {
             const char *labels[ROWS], *vp[ROWS];
             char values[ROWS][64];
@@ -1003,6 +1023,12 @@ void menu_run(void) {
         if (!pad_settings_save(&pm.s)) fprintf(stderr, "[menu] cannot write controllers.ini\n");
         else fprintf(stderr, "[menu] controllers.ini: layout %s, dead zones %d%% / %d%%, rumble %d%%\n", pm.s.layout ? "labels" : "positional",
                      pm.s.deadzone_left, pm.s.deadzone_right, pm.s.rumble);
+    }
+    if (m.state == MENU_PLAY && memcmp(&pm.idisp, &pm.idisp_initial, sizeof pm.idisp)) {   /* (the input display: display.ini's keys) */
+        display_input_set(&pm.idisp);
+        if (!display_input_save(&pm.idisp)) fprintf(stderr, "[menu] cannot write the input display to display.ini\n");
+        else fprintf(stderr, "[menu] input display: %s, %s, %d%%\n", pm.idisp.on ? "on" : "off", input_display_corner_name(pm.idisp.corner),
+                     pm.idisp.opacity);
     }
     {
         int on = 0;
@@ -1187,6 +1213,8 @@ int menu_modal_build(unsigned w, unsigned h) {
     mod_room_tick();   /* (a lobby's room just entered: its host asked; the download behind the game) */
     const char *note = mod_room_note();
     if (*note) display_show_notice(note + (note[0] == '!'), 4000);
+    const char *version = mod_room_version_note();   /* (the host's game or this one older: long enough to read) */
+    if (*version) display_show_notice(version, 12000);
     if (room_modal || mod_room_busy()) return room_modal_build(w, h);
     if (!menu_modal) {
         if (modal.open) modal_close();

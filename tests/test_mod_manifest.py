@@ -46,10 +46,12 @@ def text(s, n=1):
 
 
 def encode(mods, host_id=0x1122334455667788, host='Alexis', lobby=0, nfiles=None, nmods=None):
-    """mods: dicts of name, flags, files [(path, size, sha)], and optionally id, fighter, to, url, plan (version 3)"""
+    """mods: dicts of name, flags, files [(path, size, sha)], and optionally id, fighter, to, url, plan (version 3),
+    names (version 4: its raw text)"""
     files = [f for m in mods for f in m.get('files', [])]
-    v3 = any('plan' in m for m in mods)
-    out = b'SNMF' + bytes([3 if v3 else 2]) + struct.pack('>Q', host_id) + host.encode().ljust(32, b'\0')
+    v4 = any('names' in m for m in mods)
+    v3 = v4 or any('plan' in m for m in mods)
+    out = b'SNMF' + bytes([4 if v4 else 3 if v3 else 2]) + struct.pack('>Q', host_id) + host.encode().ljust(32, b'\0')
     out += struct.pack('>BBH', lobby, len(mods) if nmods is None else nmods, len(files) if nfiles is None else nfiles)
     for m in mods:
         fl = m.get('files', [])
@@ -63,6 +65,9 @@ def encode(mods, host_id=0x1122334455667788, host='Alexis', lobby=0, nfiles=None
     if v3:
         for m in mods:
             out += text(m.get('plan', ''), 2)
+    if v4:
+        for m in mods:
+            out += text(m.get('names', ''), 2)
     return out
 
 
@@ -128,6 +133,8 @@ class ManifestTests(unittest.TestCase):
                 res['mods'][-1]['files'].append((w[1], int(w[2]), w[3]))
             elif w[0] == 'plan':
                 res['mods'][-1].setdefault('plan', []).append(w[1])
+            elif w[0] == 'name':
+                res['mods'][-1].setdefault('names', []).append(w[1])
             elif w[0] == 'hash':
                 res['hash'] = w[1]
         return res
@@ -213,6 +220,33 @@ class ManifestTests(unittest.TestCase):
         again = self.parse((self.dir / 'manifest.bin').read_bytes())   # (read back as it was sent)
         self.assertEqual(next(x for x in again['mods'] if x['name'] == 'Garfield')['plan'], garfield['plan'])
         self.assertEqual(garfield['id'], next(x for x in plain['mods'] if x['name'] == 'Garfield')['id'])   # (the id is its files')
+
+    # ---- the names the host gave its colors (mod-per-slot-names) ------------------------------------
+    def test_the_names_given_to_colors_go_with_the_mod(self):
+        self.mod('Pit Skin', SKIN)
+        self.mod('Mario Param', PARAM)
+        plain, _ = self.build()
+        self.assertEqual((self.dir / 'manifest.bin').read_bytes()[4], 2)   # (no names: version 2, as before)
+        (self.mods / 'windowsmash.toml').write_text('[mod."Pit Skin"]\npalutena.c03.name = "Se\u00f1ora \\"Pit\\""\n', encoding='utf-8')
+        m, _ = self.build()
+        self.assertEqual((self.dir / 'manifest.bin').read_bytes()[4], 4)
+        pit = next(x for x in m['mods'] if x['name'] == 'Pit Skin')
+        self.assertEqual(pit['names'], ['3 Se\u00f1ora "Pit"'])
+        self.assertEqual(pit['id'], next(x for x in plain['mods'] if x['name'] == 'Pit Skin')['id'])   # (the same mod: only its names)
+        self.assertTrue(all('names' not in x for x in m['mods'] if x['name'] != 'Pit Skin'))
+        again = self.parse((self.dir / 'manifest.bin').read_bytes())
+        self.assertEqual(next(x for x in again['mods'] if x['name'] == 'Pit Skin')['names'], pit['names'])
+        # (its color left out: its name is not told)
+        (self.mods / 'windowsmash.toml').write_text('[mod."Pit Skin"]\npalutena.c03.name = "Pit"\npalutena.c03 = "off"\n')
+        m, _ = self.build()
+        self.assertTrue(all('names' not in x for x in m['mods']))
+
+    def test_bad_names_are_left_out_not_the_mod(self):
+        names = '3 Good\n9 Past c07\n4 \x01Control\n3 Twice\nx Bad\n5 ' + 'L' * 40 + '\n6 Last'
+        got = self.parse(encode([visual(names=names)]))['mods'][0]
+        self.assertEqual((got['why'], got['names']), ('kept', ['3 Good', '6 Last']))
+        self.assertNotIn('names', self.parse(encode([visual(names='\x02\x03')]))['mods'][0])
+        self.assertIn('refused', self.parse(encode([visual(names='3 Good')])[:-3]))   # (cut short)
 
     def test_a_hosts_profile_hosted_again_carries_its_hosts_corrections(self):
         # host-mod-profiles D4: a room's view (mods_join/<host>/) hosted again - the plan in the mod's folder, no verdict here

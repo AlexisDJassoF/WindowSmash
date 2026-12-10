@@ -22,6 +22,7 @@
 #include "gpu_menu.h"
 #include "gpu_overlay_quads.h"
 #include "mod_recovery.h"
+#include "pad.h"
 
 void *rt_window(void);
 void watchdog_present(void);                 /* debug_watchdog.c */
@@ -432,6 +433,17 @@ void vk_gfx_present(u64 guest, u32 crop_x, u32 crop_y, u32 crop_w, u32 crop_h) {
         overlay_build_bar(t.w, t.h, bar, display_operation_mode() == OP_HANDHELD ? "Handheld (720p)" : "Docked (1080p)", button);
         vk_overlay_draw(&t, 0, 0, t.w, t.h);
         display_note_bar_button(button[0], button[1], button[2], button[3]);
+    }
+    if (!menu_modal) {   /* (the input display, F10: player 1's pad over the picture - hidden under F9's window) */
+        InputDisplaySettings ids;
+        display_input_get(&ids);
+        if (ids.on) {
+            static PadView view;
+            static PadTrail trail;
+            pad_view(0, &view, ids.trail ? &trail : NULL);
+            overlay_build_input(fit_w, fit_h, &view, ids.trail ? &trail : NULL, &ids);
+            vk_overlay_draw(&t, fit_x, fit_y, fit_w, fit_h);
+        }
     }
     if (menu_modal_build(t.w, t.h)) vk_overlay_draw(&t, 0, 0, t.w, t.h);   /* (F9's Network window, over everything) */
     u64 ending_at = rt_now_ns();

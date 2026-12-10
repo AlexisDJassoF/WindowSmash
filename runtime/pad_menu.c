@@ -72,6 +72,28 @@ void pad_menu_init(PadMenu *m, const PadSettings *s) {
     memset(m, 0, sizeof *m);
     m->s = m->initial = *s;
     m->row = CROW_LAYOUT;
+    input_display_defaults(&m->idisp);
+    m->idisp_initial = m->idisp;
+}
+
+void pad_menu_set_display(PadMenu *m, const InputDisplaySettings *s) { m->idisp = m->idisp_initial = *s; }
+
+void pad_menu_view(const PadMenu *m, unsigned long long controls, const int triggers[2], PadView *v) {
+    memset(v, 0, sizeof *v);
+    v->connected = m->pad[0] != 0;
+    snprintf(v->name, sizeof v->name, "%s", m->pad);
+    for (int a = 0; a < 4; a++) v->raw[a] = m->axes[a];
+    input_display_stick(m->s.deadzone_left, m->game_axes[0], m->game_axes[1], &v->game[0], &v->game[1]);
+    input_display_stick(m->s.deadzone_right, m->game_axes[2], m->game_axes[3], &v->game[2], &v->game[3]);
+    v->trigger[0] = triggers[0], v->trigger[1] = triggers[1];
+    v->deadzone[0] = m->s.deadzone_left, v->deadzone[1] = m->s.deadzone_right;
+    v->threshold = 25;   /* (controllers.ini's trigger_threshold, as it ships: the page does not change it) */
+    for (int b = 0; b < NB_COUNT; b++) {
+        int c = pad_menu_effective(&m->s, m->kind, b), on;
+        if (c == PC_LTRIGGER || c == PC_RTRIGGER) on = triggers[c - PC_LTRIGGER] >= 32767 * v->threshold / 100;
+        else on = c >= 0 && c < PC_NONE && (controls >> c & 1);
+        if (on) v->buttons |= 1u << b;
+    }
 }
 
 int pad_menu_row_button(int row) { return row >= CROW_BUTTON && row <= CROW_BUTTON_END ? ROW_BUTTONS[row - CROW_BUTTON] : -1; }
@@ -80,13 +102,13 @@ int pad_menu_visible(const PadMenu *m, int row) {
     if (row < 0 || row >= CROWS) return 0;
     if (row == CROW_PLAY) return !m->no_play;
     if (row == CROW_PAD || row == CROW_PICTURE) return 1;
-    int sub = row >= CROW_DZ_LEFT && row <= CROW_DZ_BACK;
-    return m->dead_zones ? sub : !sub;
+    int dz = row >= CROW_DZ_LEFT && row <= CROW_DZ_BACK, id = row >= CROW_ID_ON && row <= CROW_ID_BACK;
+    return m->input_display ? id : m->dead_zones ? dz : !dz && !id;
 }
 
 int pad_menu_selectable(const PadMenu *m, int row) { return pad_menu_visible(m, row) && row != CROW_PAD && row != CROW_PICTURE; }
 
-int pad_menu_takes_back(const PadMenu *m) { return m->listening || m->dead_zones; }
+int pad_menu_takes_back(const PadMenu *m) { return m->listening || m->dead_zones || m->input_display; }
 
 const char *pad_menu_label(int row) {
     int b = pad_menu_row_button(row);
@@ -103,6 +125,18 @@ const char *pad_menu_label(int row) {
     case CROW_DZ_BACK: return "Back";
     case CROW_RUMBLE: return "Rumble";
     case CROW_RESET: return "Reset to defaults";
+    case CROW_INPUT_DISPLAY: return "Input display";
+    case CROW_ID_ON: return "In the game";   /* (the input display's page) */
+    case CROW_ID_CORNER: return "Corner";
+    case CROW_ID_SIZE: return "Size";
+    case CROW_ID_OPACITY: return "Opacity";
+    case CROW_ID_DEADZONE: return "Dead zone ring";
+    case CROW_ID_RAW: return "Pad's stick (white)";
+    case CROW_ID_GAME: return "Game's stick (green)";
+    case CROW_ID_PERCENT: return "Percentages";
+    case CROW_ID_TRAIL: return "Trail";
+    case CROW_ID_BUTTONS: return "Buttons and triggers";
+    case CROW_ID_BACK: return "Back";
     case CROW_PICTURE: return "Layout";
     case CROW_PLAY: return "Play";
     default: return "";
@@ -128,6 +162,7 @@ static void picture_value(const PadMenu *m, char *out, unsigned n) {
     char line[128];
     if (m->listening && b >= 0) snprintf(line, sizeof line, "Press a button for %s", BUTTON_LABEL[b]);
     else if (b >= 0) snprintf(line, sizeof line, "%s  <-  %s", BUTTON_LABEL[b], pad_control_name(m->kind, lit));
+    else if (m->input_display) snprintf(line, sizeof line, "Move the sticks, press the buttons: as F10 shows it");
     else if (m->testing) snprintf(line, sizeof line, "Green: what the game gets");
     else if (m->row == CROW_SNAP_LEFT || m->row == CROW_SNAP_RIGHT) snprintf(line, sizeof line, "Let go of a stick fast: the bounce back is ignored");
     else if (m->row == CROW_DEADZONE || m->dead_zones) snprintf(line, sizeof line, "Move the sticks: inside the ring is ignored");
@@ -135,6 +170,19 @@ static void picture_value(const PadMenu *m, char *out, unsigned n) {
     snprintf(out, n, "\16%d\t%d\t%d\t%d\t%d\t%d,%d,%d,%d\t%s\t%s\t%d\t%d,%d,%d,%d\t%d,%d\t%d,%d", m->kind, lit, m->listening && b >= 0,
              m->s.deadzone_left, m->s.deadzone_right, m->axes[0], m->axes[1], m->axes[2], m->axes[3], tags, line, m->testing, m->game_axes[0],
              m->game_axes[1], m->game_axes[2], m->game_axes[3], m->s.snapback_left, m->s.snapback_right, m->snap_flash[0], m->snap_flash[1]);
+}
+
+static int *display_flag(InputDisplaySettings *d, int row) {   /* an on / off row of the input display's page, else NULL */
+    switch (row) {
+    case CROW_ID_ON: return &d->on;
+    case CROW_ID_DEADZONE: return &d->deadzone;
+    case CROW_ID_RAW: return &d->raw;
+    case CROW_ID_GAME: return &d->game;
+    case CROW_ID_PERCENT: return &d->percent;
+    case CROW_ID_TRAIL: return &d->trail;
+    case CROW_ID_BUTTONS: return &d->buttons;
+    default: return NULL;
+    }
 }
 
 void pad_menu_value(const PadMenu *m, int row, char *out, unsigned n) {
@@ -161,6 +209,20 @@ void pad_menu_value(const PadMenu *m, int row, char *out, unsigned n) {
     case CROW_DZ_BACK: snprintf(out, n, "\21Controls"); return;
     case CROW_RUMBLE: snprintf(out, n, m->s.rumble ? "%d%%" : "Off", m->s.rumble); return;
     case CROW_RESET: snprintf(out, n, "\5Enter: every button as the layout has it"); return;
+    case CROW_INPUT_DISPLAY:
+        if (m->idisp.on) snprintf(out, n, "\21On, %s", input_display_corner_name(m->idisp.corner));
+        else snprintf(out, n, "\21Off (F10 in the game)");
+        return;
+    case CROW_ID_ON: snprintf(out, n, "%s", m->idisp.on ? "On - F10 hides it" : "Off - F10 shows it"); return;
+    case CROW_ID_CORNER: snprintf(out, n, "%s", input_display_corner_name(m->idisp.corner)); return;
+    case CROW_ID_SIZE: snprintf(out, n, "%s", input_display_size_name(m->idisp.size)); return;
+    case CROW_ID_OPACITY: snprintf(out, n, "%d%%", m->idisp.opacity); return;
+    case CROW_ID_DEADZONE: case CROW_ID_RAW: case CROW_ID_GAME: case CROW_ID_PERCENT: case CROW_ID_TRAIL: case CROW_ID_BUTTONS: {
+        InputDisplaySettings d = m->idisp;
+        snprintf(out, n, "%s", *display_flag(&d, row) ? "On" : "Off");
+        return;
+    }
+    case CROW_ID_BACK: snprintf(out, n, "\21Controls"); return;
     case CROW_PICTURE: picture_value(m, out, n); return;
     default: if (n) out[0] = 0; return;
     }
@@ -182,6 +244,9 @@ static void assign(PadMenu *m, int b, int c) {   /* c to console button b, PAD_D
 
 static void open_dead_zones(PadMenu *m) { m->dead_zones = 1; m->row = CROW_DZ_LEFT; }
 static void close_dead_zones(PadMenu *m) { m->dead_zones = m->testing = 0; m->row = CROW_DEADZONE; }
+static void open_input_display(PadMenu *m) { m->input_display = 1; m->row = CROW_ID_ON; }
+static void close_input_display(PadMenu *m) { m->input_display = 0; m->row = CROW_INPUT_DISPLAY; }
+
 
 static void step(PadMenu *m, int dir) {
     int b = pad_menu_row_button(m->row);
@@ -205,6 +270,18 @@ static void step(PadMenu *m, int dir) {
     case CROW_SNAP_LEFT: m->s.snapback_left = !m->s.snapback_left; break;
     case CROW_SNAP_RIGHT: m->s.snapback_right = !m->s.snapback_right; break;
     case CROW_RUMBLE: m->s.rumble += dir * 10; if (m->s.rumble < 0) m->s.rumble = 0; if (m->s.rumble > 100) m->s.rumble = 100; break;
+    case CROW_INPUT_DISPLAY: if (dir > 0) open_input_display(m); break;
+    case CROW_ID_CORNER: m->idisp.corner = ((m->idisp.corner + dir) % IDC_COUNT + IDC_COUNT) % IDC_COUNT; break;
+    case CROW_ID_SIZE: m->idisp.size = ((m->idisp.size + dir) % IDS_COUNT + IDS_COUNT) % IDS_COUNT; break;
+    case CROW_ID_OPACITY:
+        m->idisp.opacity += dir * 5;
+        if (m->idisp.opacity < 25) m->idisp.opacity = 25;
+        if (m->idisp.opacity > 100) m->idisp.opacity = 100;
+        break;
+    default: {
+        int *f = display_flag(&m->idisp, m->row);
+        if (f) *f = !*f;
+    }
     }
 }
 
@@ -215,8 +292,8 @@ int pad_menu_event(PadMenu *m, int event, int c) {
         if (event == MENU_PADKEY || event == MENU_BACK || event == MENU_ACCEPT) m->listening = 0;
         return PAD_EV_NONE;
     }
-    if (event == MENU_BACK) {   /* (the dead zones' page: the test stopped, then back to the rest) */
-        if (m->testing) m->testing = 0; else if (m->dead_zones) close_dead_zones(m);
+    if (event == MENU_BACK) {   /* (the dead zones' page: the test stopped, then back to the rest; the input display's: back) */
+        if (m->testing) m->testing = 0; else if (m->dead_zones) close_dead_zones(m); else if (m->input_display) close_input_display(m);
         return PAD_EV_NONE;
     }
     switch (event) {
@@ -230,6 +307,9 @@ int pad_menu_event(PadMenu *m, int event, int c) {
         if (m->row == CROW_DZ_TEST) { m->testing = !m->testing; break; }
         if (m->row == CROW_SNAP_LEFT || m->row == CROW_SNAP_RIGHT) { step(m, 1); break; }
         if (m->row == CROW_DZ_BACK) { close_dead_zones(m); break; }
+        if (m->row == CROW_INPUT_DISPLAY) { open_input_display(m); break; }
+        if (m->row == CROW_ID_BACK) { close_input_display(m); break; }
+        if (display_flag(&m->idisp, m->row) || m->row == CROW_ID_CORNER || m->row == CROW_ID_SIZE) { step(m, 1); break; }
         if (m->row == CROW_RESET) {   /* (the buttons only: the rest as it is) */
             PadSettings keep = m->s;
             defaults(&m->s);

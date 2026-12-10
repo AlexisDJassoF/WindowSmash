@@ -1878,10 +1878,55 @@ static const char *page_fighter(const ModMenu *m) {
     return r ? r->names[0] : "";
 }
 
+/* A mod's name as short as it still says which, for under a color's box: what is in () and [] left out, and
+ * the words every mod of the page has - "over", the fighter's name, its slots (c01, c00-c07), versions (v4,
+ * 1.0.2); the whole name when nothing else is left. "Floragato over Ness" -> "Floragato" */
+static int name_noise(const char *w, const char *fighter) {
+    size_t n = strlen(w);
+    if (!strcasecmp(w, "over") || !strcasecmp(w, "on") || !strcasecmp(w, "slot") || !strcasecmp(w, "slots")) return 1;
+    if (!strcasecmp(w, fighter)) return 1;
+    char fw[64];   /* (a word of a longer fighter's name, "Bowser" of "Bowser Jr.": at least 4 letters) */
+    snprintf(fw, sizeof fw, "%s", fighter);
+    for (char *t = strtok(fw, " "); t; t = strtok(NULL, " ")) if (strlen(t) >= 4 && !strcasecmp(w, t)) return 1;
+    if ((w[0] == 'c' || w[0] == 'C') && n >= 3 && isdigit((unsigned char)w[1]) && isdigit((unsigned char)w[2])) {   /* c01, c00-c07 */
+        const char *p = w + 3;
+        if (*p == '-' || *p == ',') p++;
+        if (*p == 'c' || *p == 'C') p++;
+        while (isdigit((unsigned char)*p)) p++;
+        if (!*p) return 1;
+    }
+    const char *p = w + ((w[0] == 'v' || w[0] == 'V') && isdigit((unsigned char)w[1]));
+    if (p == w && !isdigit((unsigned char)*p)) return 0;
+    int dots = 0;   /* v4, 1.0.2 (a plain number stays: "Mother 3") */
+    for (; *p; p++) if (*p == '.') dots++; else if (!isdigit((unsigned char)*p)) return 0;
+    return p > w && (w[0] == 'v' || w[0] == 'V' || dots);
+}
+
+static void short_name(const char *name, const char *fighter, char *out, unsigned n) {
+    char a[128], b[128], f[64];
+    mod_ascii(name, a, sizeof a);
+    mod_ascii(fighter, f, sizeof f);
+    unsigned o = 0;
+    int depth = 0;
+    for (const char *p = a; *p; p++) {
+        if (*p == '(' || *p == '[') depth++;
+        else if ((*p == ')' || *p == ']') && depth) depth--;
+        else if (!depth && o + 1 < sizeof b) b[o++] = *p;
+    }
+    b[o] = 0;
+    unsigned w = 0;
+    out[0] = 0;
+    char *save = NULL;
+    for (char *t = strtok_r(b, " _-~", &save); t; t = strtok_r(NULL, " _-~", &save))
+        if (!name_noise(t, f) && w + strlen(t) + 2 < n) w += (unsigned)snprintf(out + w, n - w, "%s%s", w ? " " : "", t);
+    if (!w) snprintf(out, n, "%s", a);
+}
+
 /* The page's colors ('\24'): the fighter's name '|' eight letters - M the selected mod's, o another
  * enabled mod's, s two or more others', W the selected one's and another's, . none - '|' 1 while
  * moving '|' the name its icons go by (chara_2_<it>_0X) '|' then eight: each color's icon brought by a
- * mod there ("file:<path>"), or nothing (the game's); then, while it moves, the transitions' field (below) */
+ * mod there ("file:<path>"), or nothing (the game's); then who is in each color ("|^...", below); then, while
+ * it moves, the transitions' field (below) */
 static void colors_row(const ModMenu *m, char *v, unsigned n) {
     const char *f = page_fighter(m);
     const ModInfo *x = !m->on_button && m->sel >= 0 && m->sel < m->l->n ? &m->l->mods[m->sel] : NULL;
@@ -1927,6 +1972,24 @@ static void colors_row(const ModMenu *m, char *v, unsigned n) {
         }
         o += (unsigned)snprintf(v + o, n - o, "|%s", key);
     }
+    /* who is in each color: "|^" then, for each, the (short) names of the mods that load there in list order (the
+     * one the game shows first), '\37' between them ('\35' before the selected one's), '\36' between colors */
+    if (o < n) o += (unsigned)snprintf(v + o, n - o, "|^");
+    for (int c = 0; c < MOD_COLORS && o < n; c++) {
+        if (c) o += (unsigned)snprintf(v + o, n - o, "\36");
+        int said = 0;
+        for (int k = 0; k < m->l->n && o < n; k++) {
+            const ModInfo *y = &m->l->mods[k];
+            int there = y == x ? (mine & 1u << c) != 0
+                               : y->enabled && y->fighters == 1 && !strcmp(y->fighter, f) && dest_colors(y) & 1u << c;
+            if (!there) continue;
+            char nm[40];
+            short_name(y->name[0] ? y->name : y->key, mod_fighter_name(f), nm, sizeof nm);
+            for (char *p = nm; *p; p++) if (*p == '|') *p = '/';
+            o += (unsigned)snprintf(v + o, n - o, "%s%s%s", said++ ? "\37" : "", y == x ? "\35" : "", nm);
+        }
+    }
+    if (o >= n) o = n - 1;   /* (cut short: what follows is left out, never written past the end) */
     /* the transitions (D9), while there is one: "|~<ghosts>" (the colors it loads now that none of its boxes
      * shows while it is moved: a mask, 2 hex digits), then a box of the selected mod's each, " <target>,<x as
      * drawn>,<lift>,<dim>,<flash>" (0-1) */

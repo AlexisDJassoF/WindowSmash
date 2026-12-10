@@ -56,6 +56,10 @@ extern volatile int menu_safe_held;     /* Shift or a pad's L+R held while the m
  * page sets it), the sticks after it (linux/window.c), and how many bounces it has ignored on each */
 extern volatile int menu_snapback[2], menu_axes_game[4], menu_snap_count[2];   /* the sticks move nothing in the menu, the D-pad alone does (the dead zones' page: the sticks are tested there) */
 extern volatile int menu_pad_kind_seen;   /* the kind of the pad seen last (MENU_PAD_*), keyboard in use or not */
+/* The input display's preview (the Controls page): every pad's controls held (bits by pad_menu.h's PC_*), and the
+ * triggers of the pad whose sticks are drawn (0..32767) - linux/window.c's, while the menu is open */
+extern volatile unsigned long long menu_controls;
+extern volatile int menu_triggers[2];
 
 /* In the game, F9: the Network page in a window over the picture, to change the room - or host one,
  * or go offline - without leaving the game (net_switch; started again only for LAN mode). While it

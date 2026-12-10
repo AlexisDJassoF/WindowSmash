@@ -17,6 +17,10 @@ int display_menu_enabled(void) { return 1; }
 void display_get_settings(DisplaySettings *now, DisplaySettings *file, unsigned *fixed) { (void)now; (void)file; (void)fixed; }
 void display_apply(const DisplaySettings *s) { (void)s; }
 int display_save(const DisplaySettings *s) { (void)s; return 1; }
+void display_input_get(InputDisplaySettings *now) { input_display_defaults(now); }
+void display_input_set(const InputDisplaySettings *s) { (void)s; }
+int display_input_save(const InputDisplaySettings *s) { (void)s; return 1; }
+void overlay_menu_input_preview(const PadView *v, const PadTrail *t, const InputDisplaySettings *s) { (void)v; (void)t; (void)s; }
 void net_stop(void) {}
 void net_discover_start(void) {}
 void net_discover_stop(void) {}

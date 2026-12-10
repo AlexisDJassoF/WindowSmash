@@ -1534,19 +1534,21 @@ static void color_box(float bx, float by, float bw, float bh, char k, int c, int
     if (k == 's' || k == 'W') icon_overlap(bx + bw - 11, by + 11, 13, OVERLAP_C);
 }
 
-/* The page's colors ('\24', mod_menu.c's colors_row): "Name|8 letters|moving|internal|8 icons[|~transitions]" -
+/* The page's colors ('\24', mod_menu.c's colors_row): "Name|8 letters|moving|internal|8 icons[|^who][|~transitions]" -
  * a box per color with its number: M the selected mod's (green; blue while moving), o another's (occupied),
  * s two or more others' and W the selected one's with another's (a skin over another: the overlap's icon),
  * . free. The transitions (mod-slot-overlap-and-split D9): the selected mod's boxes drawn where they are on
  * their way (their places shown as without them), lifted (bigger, a shadow), dimmed or flashing; and an
- * outline where it loads now while it is moved (the ghost) */
+ * outline where it loads now while it is moved (the ghost). Who: under each box the mods there - the first
+ * (the one the game shows), then the selected one, the second, or how many more (mod_menu.c's colors_row) */
+static int names_shown(const char *v) { return strstr(v, "|^") != NULL; }   /* (a value with who is in each color) */
 static void mod_colors(float x, float y, float w, float h, const char *v) {
     char buf[2048];   /* (eight icons' paths in it) */
     snprintf(buf, sizeof buf, "%s", v);
     char *row = strchr(buf, '|');
     if (!row) return;
     *row++ = 0;
-    char *mv = strchr(row, '|'), *base = NULL, *icons[8] = {0}, *anim = NULL;
+    char *mv = strchr(row, '|'), *base = NULL, *icons[8] = {0}, *anim = NULL, *who = NULL;
     int moving = 0, cursor = -1;
     if (mv) {   /* "<moving>[:<the color chosen>]" */
         *mv++ = 0;
@@ -1563,7 +1565,28 @@ static void mod_colors(float x, float y, float w, float h, const char *v) {
             icons[c] = p;
             p = strchr(p, '|');
         }
+        if (p && p[1] == '^') {   /* (who is in each color) */
+            *p = 0;
+            who = p + 2;
+            char *t = strstr(who, "|~");
+            p = t;
+        }
         if (p && p[1] == '~') { *p = 0; anim = p + 2; }
+    }
+    char *names[8][2] = {{0}};
+    int count[8] = {0};
+    for (int c = 0; who && c < 8; c++) {   /* "<a>\37<b>...\36<next color>" */
+        char *end = strchr(who, '\36');
+        if (end) *end = 0;
+        for (char *t = who, *next; *t; t = next) {
+            next = strchr(t, '\37');
+            if (next) *next++ = 0;
+            else next = t + strlen(t);
+            if (count[c] < 2) names[c][count[c]] = t;
+            else if (t[0] == '\35') names[c][1] = t;   /* (the selected one's: shown, past the first) */
+            count[c]++;
+        }
+        who = end ? end + 1 : NULL;
     }
     /* the transitions: "<ghost mask> <target>,<x>,<lift>,<dim>,<flash> ..." */
     unsigned ghost = 0;
@@ -1587,9 +1610,23 @@ static void mod_colors(float x, float y, float w, float h, const char *v) {
     float mid = y + h / 2;
     text_ex(x + 18, mid - CELL_H * 0.9f / 2, 0.9f, 0, M_TEXT, M_TEXT, 0, head);
     float left = x + 18 + text_w(head, 0.9f, 0) + 40, room = x + w - 40 - left;
-    float gap = 10, bh = h - 18, bw = (room - gap * 7) / 8;
+    float line_h = CELL_H * 0.6f + 2, cap = names_shown(v) ? 2 * line_h + 4 : 0;   /* (who: two lines under the boxes) */
+    float gap = 10, bh = h - 18 - cap, bw = (room - gap * 7) / 8;
     if (bw > bh * 1.3f) bw = bh * 1.3f;
-    float total = bw * 8 + gap * 7, x0 = left + (room - total) / 2, by = mid - bh / 2;
+    float total = bw * 8 + gap * 7, x0 = left + (room - total) / 2, by = y + 9;
+    for (int c = 0; cap && c < 8 && row[c]; c++) {   /* who is there: the one shown, then the next one or how many more */
+        float bx = x0 + c * (bw + gap), ty = by + bh + 5;
+        for (int l = 0; l < 2 && l < count[c]; l++) {
+            char more[24], cut[80];
+            const char *t = names[c][l];
+            int sel = t[0] == '\35';
+            if (l == 1 && count[c] > 2 && !sel) snprintf(more, sizeof more, "+%d more", count[c] - 1), t = more;
+            else t += sel;
+            t = fit(t, (bw + gap - 2) / 0.6f, cut, sizeof cut);
+            unsigned tc = sel ? (l ? RGBA(150, 220, 140, 255) : M_GREEN) : l ? M_DIM : M_TEXT;
+            text_ex(bx + (bw - text_w(t, 0.6f, 0)) / 2, ty + l * line_h, 0.6f, 0, tc, tc, 0, t);
+        }
+    }
     ncolor = 0;
     for (int c = 0; c < 8 && row[c]; c++) {
         float bx = x0 + c * (bw + gap);
@@ -1623,8 +1660,8 @@ static void mod_colors(float x, float y, float w, float h, const char *v) {
         }
     if (moving) {
         unsigned b = RGBA(110, 190, 255, 255);
-        text_ex(x0 - 24, mid - CELL_H / 2.0f, 1, 0, b, b, 0, "<");
-        text_ex(x0 + total + 12, mid - CELL_H / 2.0f, 1, 0, b, b, 0, ">");
+        text_ex(x0 - 24, by + bh / 2 - CELL_H / 2.0f, 1, 0, b, b, 0, "<");
+        text_ex(x0 + total + 12, by + bh / 2 - CELL_H / 2.0f, 1, 0, b, b, 0, ">");
     }
 }
 
@@ -1869,7 +1906,7 @@ static void shoulder_cap(float x, float mid, const char *label) {
 /* How much taller than a plain row a row of kind k is: the Network page's heading and rooms, a mod's
  * card; a page's colors (twice as tall); the grid ('\23') none here - it takes the room left */
 static float row_extra(unsigned char k, float row_h, float more) {
-    return k == 6 || k == 7 || k == 15 || k == 22 ? more : k == 20 ? row_h + 14 : 0;
+    return k == 6 || k == 7 || k == 15 || k == 22 ? more : k == 20 ? row_h + 14 + 2 * (CELL_H * 0.6f + 2) + 4 : 0;
 }
 
 void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const char *const labels[], const char *const values[],
@@ -1943,27 +1980,33 @@ void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const 
         rows_h += grid_h + gap;
     }
     grid_n = 0, grid_cols = 0, naction = 0, ncolor = 0, nbar = 0;
+    int pin = -1;
+    float pin_h = 0;   /* (a page's colors ('\24'): kept at the top while its mods scroll - where they are stays in sight) */
     if (rows_h > room_h && room_h > 0) {   /* scrolling: the window of rows around the selected one */
         float tall_of[256];
         int count = n < 256 ? n : 256;
         for (int i = 0; i < count; i++)
             tall_of[i] = !shown[i] || i == button || i == pic ? 0
                          : i == grid ? grid_h + gap : row_h + gap + row_extra((unsigned char)values[i][0], row_h, more);
-        int anchor = selected >= 0 && selected < count && tall_of[selected] > 0 ? selected : count - 1;
+        for (int i = 0; i < count && pin < 0; i++)
+            if (tall_of[i] > 0 && (unsigned char)values[i][0] == 20 && tall_of[i] < room_h / 2) pin = i;
+        int anchor = selected >= 0 && selected < count && (tall_of[selected] > 0 || selected == pin) ? selected : count - 1;
+        if (pin >= 0) pin_h = tall_of[pin], tall_of[pin] = 0;
+        float window_h = room_h - pin_h;
         static int keep_first;   /* (the window moves only as far as the selection makes it) */
         first = keep_first < count ? keep_first : 0;
         if (anchor < first) first = anchor;
         for (;;) {   /* the selected row inside: first moved down until it fits */
             float used = 0;
             for (int i = first; i <= anchor; i++) used += tall_of[i];
-            if (used <= room_h || first >= anchor) break;
+            if (used <= window_h || first >= anchor) break;
             first++;
         }
         float used = 0;
         last = first - 1;
-        while (last + 1 < count && used + tall_of[last + 1] <= room_h) used += tall_of[++last];
+        while (last + 1 < count && used + tall_of[last + 1] <= window_h) used += tall_of[++last];
         keep_first = first;
-        rows_h = used;
+        rows_h = used + pin_h;
     }
     float ph = fixed + (rows_h > pic_h ? rows_h : pic_h);
     if (full && pic >= 0 && room_h > pic_h) pic_h = room_h;   /* (the picture: as tall as the room) */
@@ -2034,9 +2077,11 @@ void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const 
     if (full && cw > 1400) { cx += floorf((cw - 1400) / 2); cw = 1400; }
     if (first > 0 || last < n - 1) {   /* (scrolling: a bar at the right edge of the rows) */
         int all = 0, before = 0, seen = 0;
+        float top = iy + 10, len = rows_h - gap;
+        top += pin_h, len -= pin_h;   /* (the bar beside the rows that scroll: under the colors kept at the top) */
         for (int i = 0; i < n; i++)
-            if (shown[i] && i != button && i != pic) { all++; before += i < first; seen += i >= first && i <= last; }
-        float bx = cx + cw - side_w + 3, top = iy + 10, len = rows_h - gap;
+            if (shown[i] && i != button && i != pic && i != pin) { all++; before += i < first; seen += i >= first && i <= last; }
+        float bx = cx + cw - side_w + 3;
         rbox(bx, top, 3, len, 1.5f, RGBA(255, 255, 255, 18), RGBA(255, 255, 255, 18));
         if (all) rbox(bx, top + len * before / all, 3, len * seen / all, 1.5f, M_DIM, M_DIM);
     }
@@ -2054,7 +2099,7 @@ void overlay_build_menu(unsigned w, unsigned h, const char *title, int n, const 
         float *r = rects + 4 * i;
         if (i == pic) continue;
         r[0] = r[1] = r[2] = r[3] = 0;
-        if (!shown[i] || i == button || i < first || i > last) continue;
+        if (!shown[i] || i == button || ((i < first || i > last) && i != pin)) continue;
         int sel = i == selected;
         unsigned char kind = (unsigned char)values[i][0];
         const char *v = values[i] + (kind < 32);

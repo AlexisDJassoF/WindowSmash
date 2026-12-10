@@ -13,6 +13,18 @@
 #include <string.h>
 
 static ModNet net;
+static ModVersion mine;
+
+void mod_sync_set_version(const ModVersion *v) { mine = *v; }
+const ModVersion *mod_sync_version(void) { return &mine; }
+
+int mod_version_compare(const ModVersion *me, const ModVersion *host) {
+    if (!me->time) return MV_UNKNOWN;   /* (a build that does not know its own: tests, Windows) */
+    if (!host) return MV_HOST_OLDER;
+    if (!host->time) return MV_UNKNOWN;
+    if (!memcmp(me->id, host->id, sizeof me->id)) return MV_SAME;
+    return host->time > me->time ? MV_JOIN_OLDER : host->time < me->time ? MV_HOST_OLDER : MV_OTHER;
+}
 void mod_sync_init(const ModNet *n) { net = *n; }
 
 static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
@@ -37,6 +49,7 @@ static uint64_t random64(void) {
 }
 
 #define MODQ_SIZE 13
+#define MODVER_SIZE (3 + 8 + 8 + 16)
 #define MODLIST_HEAD (3 + 8 + 8 + 8 + 2 + 2)
 
 /* ---- the host ------------------------------------------------------------------------------------ */
@@ -186,6 +199,14 @@ static void answer_query(uint32_t src, const uint8_t *p, size_t n) {
     mod_lock(&host_lock);
     if (!hosting || (host.may_ask && !host.may_ask(src))) { mod_unlock(&host_lock); return; }
     uint8_t out[MODLIST_HEAD + MODLIST_CHUNK];
+    if (host.version.time) {   /* (first, its version: who joins says when one of the two is older) */
+        uint8_t ver[MODVER_SIZE];
+        ver[0] = 'M', ver[1] = 'V', ver[2] = 1;
+        put64(ver + 3, nonce);
+        put64(ver + 11, host.version.time);
+        memcpy(ver + 19, host.version.id, 16);
+        net.data(src, ver, sizeof ver);
+    }
     out[0] = 'M', out[1] = 'L', out[2] = 1;
     put64(out + 3, nonce);
     put64(out + 11, host.host_id);
@@ -321,6 +342,8 @@ static unsigned ask_total, ask_have;
 static uint8_t *ask_buf, *ask_got;
 static size_t ask_last_len;
 static Manifest ask_man;
+static ModVersion ask_ver;
+static int ask_has_ver;
 static char ask_err[160];
 static unsigned ask_gen;
 
@@ -377,6 +400,7 @@ void mod_ask(uint32_t host_ip, int lobby) {
     ask_nonce = random64();
     ask_hash = ask_id = ask_heard = 0;
     ask_err[0] = 0;
+    ask_has_ver = 0;
     unsigned gen = ask_gen;
     mod_unlock(&ask_lock);
     if (!mod_thread(ask_thread, (void *)(uintptr_t)gen)) {
@@ -395,20 +419,11 @@ void mod_ask_stop(void) {
     mod_unlock(&ask_lock);
 }
 
-static Manifest copy_manifest(const Manifest *m) {
-    Manifest c = *m;
-    c.files = calloc((size_t)(m->nfiles ? m->nfiles : 1), sizeof *c.files);
-    if (c.files) memcpy(c.files, m->files, sizeof *c.files * (size_t)m->nfiles);
-    else c.nfiles = 0, c.nmods = 0;
-    for (int i = 0; i < c.nfiles; i++) c.files[i].src = NULL;
-    return c;
-}
-
 int mod_ask_state(Manifest *m, uint64_t *hash, uint32_t *from, char *err, size_t en) {
     mod_lock(&ask_lock);
     int s = ask_state;
     if (s == MQ_GOT) {
-        if (m) *m = copy_manifest(&ask_man);
+        if (m) *m = mani_copy(&ask_man);   /* (its own texts: the room frees its copy, this one stays) */
         if (hash) *hash = ask_hash;
         if (from) *from = ask_from;
     }
@@ -478,10 +493,30 @@ static void got_chunk(uint32_t src, const uint8_t *p, size_t n) {
     mod_unlock(&ask_lock);
 }
 
+int mod_ask_host_version(ModVersion *out) {
+    mod_lock(&ask_lock);
+    int has = ask_has_ver;
+    if (has && out) *out = ask_ver;
+    mod_unlock(&ask_lock);
+    return has;
+}
+
+static void got_version(uint32_t src, const uint8_t *p, size_t n) {
+    if (n < MODVER_SIZE) return;
+    mod_lock(&ask_lock);
+    if (get64(p + 3) == ask_nonce && (!ask_from || ask_from == src)) {   /* (an answer to this ask: who answers it) */
+        ask_ver.time = get64(p + 11);
+        memcpy(ask_ver.id, p + 19, 16);
+        ask_has_ver = 1;
+    }
+    mod_unlock(&ask_lock);
+}
+
 void mod_sync_data(uint32_t src, const uint8_t *p, size_t n) {
     if (n < 3 || p[0] != 'M' || p[2] != 1) return;
     if (p[1] == 'Q') answer_query(src, p, n);
     else if (p[1] == 'L') got_chunk(src, p, n);
+    else if (p[1] == 'V') got_version(src, p, n);
 }
 
 void mod_sync_part(uint32_t src, const uint8_t *p, size_t n) { mod_fetch_part(src, p, n); }

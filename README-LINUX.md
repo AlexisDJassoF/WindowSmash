@@ -271,9 +271,10 @@ SDL mappings for pads SDL doesn't know.
 | F8, twice within 3 seconds | Start the game again on the settings menu's **Network** page, to host, join or go back to what the launcher chose (the match in progress ends) |
 | L + R + Select + Start on a controller, held a second | Back to the settings menu: the game ends (a room you are in is told you left) and the program starts again on the menu, without its countdown |
 | F9 (or Select + Start on a controller, when let go) | The **Network** window over the game: join a room from the list, host one or go offline without leaving the game (Enter / the south button applies, Esc / F9 / the east button closes; the pads and keyboard are the window's while it is open). The game starts again only for a change to or from LAN mode. Not while the game is in a Local Wireless room: leave it first |
+| F10 | The **input display** on or off: a small panel over the game with player 1's sticks (each stick's dead zone as a ring, where the pad puts it in white and what the game gets in green), their percentages, a trail of the last quarter second, and the console's buttons and triggers as the game gets them. It never takes the input. Saved in `display.ini` (`input_display`) |
 | F11 or Alt+Enter | Switch between a window and full screen |
 
-The settings menu's **Controls** page (Q / E, Tab / Shift+Tab or the shoulder buttons go through Display, Network, Controls and Mods) sets up the controllers, in `controllers.ini`'s `[device default]` (comments and other sections kept): the face buttons' layout (by position, as on a Switch, or by the printed letters), each stick's dead zone (**Stick dead zones** opens a page of its own, `deadzone_left` / `deadzone_right` in the file, with each stick's **snapback** fix - off by default: on, a stick let go fast from far out doesn't register its bounce past the centre (`snapback_left` / `snapback_right`) - and **Test the sticks**: each stick's travel, its dead zone, and what the game gets of it, live, a bounce ignored said so), rumble, and which control presses each of the console's buttons - pick it with the arrows, or press Enter / the south button and then the control on the pad. A picture of the pad in use (Xbox, PlayStation or Nintendo) shows which console button each control presses, the selected one lit, and the sticks live inside their dead zone. It applies to the game that starts.
+The settings menu's **Controls** page (Q / E, Tab / Shift+Tab or the shoulder buttons go through Display, Network, Controls and Mods) sets up the controllers, in `controllers.ini`'s `[device default]` (comments and other sections kept): the face buttons' layout (by position, as on a Switch, or by the printed letters), each stick's dead zone (**Stick dead zones** opens a page of its own, `deadzone_left` / `deadzone_right` in the file, with each stick's **snapback** fix - off by default: on, a stick let go fast from far out doesn't register its bounce past the centre (`snapback_left` / `snapback_right`) - and **Test the sticks**: each stick's travel, its dead zone, and what the game gets of it, live, a bounce ignored said so), rumble, and which control presses each of the console's buttons - pick it with the arrows, or press Enter / the south button and then the control on the pad. A picture of the pad in use (Xbox, PlayStation or Nintendo) shows which console button each control presses, the selected one lit, and the sticks live inside their dead zone. It applies to the game that starts. Its **Input display** row opens the input display's page (F10's panel in the game): on or off, its corner, size and opacity, and each of its parts on or off (the dead zone's ring, the pad's stick, the game's stick, the percentages, the trail, the buttons and triggers), with a live preview of it beside them; saved in `display.ini` at Play.
 
 The settings menu's hints name the keys, or the buttons of the controller used last (Xbox, PlayStation or Nintendo names).
 
@@ -332,6 +333,12 @@ Joining, it looks for rooms hosted on the same network: it asks on the room port
 the host already lets through, so nothing else needs opening. `SSBU_NET_ANNOUNCE=0` on the host
 keeps its room from answering.
 
+Joining a room, the game compares its WindowSmash with the host's (the build's date and a hash of its
+code: the same code built again counts as the same). When one is older, whoever joins is told -
+*Your WindowSmash is older than the host's* or *The host's WindowSmash is older than yours* - over
+the game for a few seconds and in the room's mods window; the host is not told. A host from before
+this check counts as older. With Room mods set to Never the host isn't asked, so nothing is said.
+
 On a text row, typing edits it, Backspace erases, and Space types a space. Play with Join and no
 address goes to Host address first. In the game, F8
 twice starts the program again on this page (the game in progress ends; the room you left is told).
@@ -360,6 +367,7 @@ log names each pad as it connects, with its type and GUID.
 | `pacing = vrr` | The same clock, for FreeSync / G-Sync monitors with VRR turned on in the desktop or the driver. Best with `window = fullscreen`. |
 | `pacing = display` | Follows the monitor's refreshes on Windows; on Linux, it's the clock. |
 | `latency`, `hide_cursor` | As on Windows: 1–3 frames the GPU may work ahead, and hiding the idle mouse pointer. |
+| `input_display = off` (default) or `on` | F10's input display. `input_display_corner` (`bottom-left`, the default, `bottom-right`, `top-left`, `top-right`), `input_display_size` (`small`, `medium`, `large`), `input_display_opacity` (25–100, default 80), and what it shows, each `on` or `off`: `input_display_deadzone`, `input_display_raw`, `input_display_game`, `input_display_percent`, `input_display_trail` (default `off`), `input_display_buttons`. Windows has no input display. |
 
 **Shaders:** after the menu, before the game. This folder carries the Windows build's compiled shaders that the game has used, and
 an index of every shader in the game (`dump/aot`, with its compiler `shaderaot`). At start, the
@@ -489,7 +497,12 @@ or the game's. It's saved in
 `windowsmash.toml` as `<fighter>.c0X.name = "..."`, by the mod's own color, so it goes where the color
 goes. The game shows it as typed in its name and in capitals where it uses them. A `ui_chara_db.prc`
 of another game version in a mod (it would not load) no longer takes the names away: they go on the
-game's.
+game's. In a room, the names the host gave its colors go to whoever joins too; in overlay mode your
+names and the host's are both shown (yours win on a color both of you named).
+
+On a fighter's page, the row of its eight colors stays at the top while the list of mods scrolls, and
+under each color it says which mods are there: the one the game shows, then the selected mod (in
+green) if it's there too, the second one, or how many more.
 
 ### Checking a mod
 

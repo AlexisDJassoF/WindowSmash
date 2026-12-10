@@ -259,6 +259,8 @@ static void menu_pads_poll(Uint64 now) {
             menu_axes[0] = x, menu_axes[1] = y;
             menu_axes[2] = SDL_GameControllerGetAxis(gp, SDL_CONTROLLER_AXIS_RIGHTX);
             menu_axes[3] = SDL_GameControllerGetAxis(gp, SDL_CONTROLLER_AXIS_RIGHTY);
+            menu_triggers[0] = SDL_GameControllerGetAxis(gp, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+            menu_triggers[1] = SDL_GameControllerGetAxis(gp, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
             static PadSnap snap[2];   /* (the stick test: the snapback fix as hle_pad.c applies it in the game) */
             static int was_held[2];
             for (int side = 0; side < 2; side++) {
@@ -286,7 +288,12 @@ static void menu_pads_poll(Uint64 now) {
             rtrigger |= SDL_GameControllerGetAxis(menu_pads[i], SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000;
             ltrigger |= SDL_GameControllerGetAxis(menu_pads[i], SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000;
         }
-    if (!any_pad) { menu_pad_name[0] = 0; for (int a = 0; a < 4; a++) menu_axes[a] = menu_axes_game[a] = 0; }   /* (gone while tilted: nothing moves on) */
+    if (!any_pad) {   /* (gone while tilted: nothing moves on) */
+        menu_pad_name[0] = 0;
+        for (int a = 0; a < 4; a++) menu_axes[a] = menu_axes_game[a] = 0;
+        menu_triggers[0] = menu_triggers[1] = 0;
+    }
+    menu_controls = controls;
     if (menu_listening) {   /* the Controls page waits: the first control newly pressed is its, and nothing else happens */
         unsigned long long fresh = controls & ~was_controls;
         for (int c = 0; c < 28 && fresh; c++)
@@ -467,6 +474,8 @@ void rt_window_loop(int every, void (*status)(void)) {
                     gfx_hotkey(e.key.keysym.scancode - SDL_SCANCODE_F1);
                 if (e.key.keysym.scancode == SDL_SCANCODE_F7 && !menu_active && !precompile_active) display_toggle_operation_mode();
                 if (e.key.keysym.scancode == SDL_SCANCODE_F9 && !menu_active && !precompile_active) menu_modal_toggle();   /* (the Network window) */
+                if (e.key.keysym.scancode == SDL_SCANCODE_F10 && !menu_active && !precompile_active && !menu_modal)
+                    display_input_toggle();   /* (the input display: shown or hidden, written to display.ini) */
                 if (e.key.keysym.scancode == SDL_SCANCODE_F8 && !menu_active && !precompile_active) {   /* twice: the Network page */
                     static Uint64 f8_at;
                     Uint64 t = SDL_GetTicks64();

@@ -64,7 +64,7 @@ class SyncTests(unittest.TestCase):
         return {hashlib.sha256(b).hexdigest(): b for b in (skin, portrait, param)}
 
     def run_sync(self, scenario='full', timeout=60, **env):
-        base = {k: v for k, v in os.environ.items() if not k.startswith(('SSBU_', 'LOSS', 'FIGHT', 'RATE', 'OWN'))}
+        base = {k: v for k, v in os.environ.items() if not k.startswith(('SSBU_', 'LOSS', 'FIGHT', 'RATE', 'OWN', 'HOST_VERSION', 'MY_VERSION'))}
         r = subprocess.run([str(self.exe), str(self.mods), str(self.blobs), scenario], capture_output=True, text=True,
                            env={**base, **{k: str(v) for k, v in env.items()}}, timeout=timeout)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -82,6 +82,8 @@ class SyncTests(unittest.TestCase):
             elif w[0] == 'host_activity':
                 out['host_activity'] = dict(saw_active=int(w[1]), saw_paused=int(w[2]), active=int(w[3]),
                                             peers=int(w[4]), bytes=int(w[5]), peer=w[6])
+            elif w[0] == 'version':
+                out['version'] = dict(has=int(w[1]), time=int(w[2]), compare=int(w[3]))
             elif w[0] == 'host_after_stop':
                 out['host_after_stop'] = int(w[1])
         return out
@@ -140,6 +142,25 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(out['manifest']['state'], self.NONE)
         self.assertGreaterEqual(out['manifest']['ms'], 2900)
         self.assertLess(time.monotonic() - t, 6)
+
+    # MV_* as in mod_sync.h
+    V_UNKNOWN, V_SAME, V_JOIN_OLDER, V_HOST_OLDER, V_OTHER = range(5)
+
+    def test_who_joins_learns_which_game_is_older(self):
+        same = self.run_sync(HOST_VERSION='1700000000,7', MY_VERSION='1600000000,7')   # (the same code built again: the same)
+        self.assertEqual(same['version'], dict(has=1, time=1700000000, compare=self.V_SAME))
+        newer_host = self.run_sync(HOST_VERSION='1700000000,8', MY_VERSION='1600000000,7')
+        self.assertEqual((newer_host['version']['compare'], newer_host['manifest']['state']), (self.V_JOIN_OLDER, self.GOT))
+        older_host = self.run_sync(HOST_VERSION='1600000000,8', MY_VERSION='1700000000,7')
+        self.assertEqual(older_host['version']['compare'], self.V_HOST_OLDER)
+        twin = self.run_sync(HOST_VERSION='1700000000,8', MY_VERSION='1700000000,7')
+        self.assertEqual(twin['version']['compare'], self.V_OTHER)
+        # a host from before MODVER answers with its mods and no version: it is the older one
+        before = self.run_sync(MY_VERSION='1700000000,7')
+        self.assertEqual((before['version']['has'], before['version']['compare']), (0, self.V_HOST_OLDER))
+        # no answer at all (older still, or no host): nothing said; nor when this game knows no version of its own
+        self.assertEqual(self.run_sync('old', MY_VERSION='1700000000,7')['version']['compare'], self.V_UNKNOWN)
+        self.assertEqual(self.run_sync(HOST_VERSION='1700000000,8')['version']['compare'], self.V_UNKNOWN)
 
     def test_no_mods(self):
         out = self.run_sync()

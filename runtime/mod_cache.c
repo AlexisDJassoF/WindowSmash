@@ -23,6 +23,7 @@
 #include "mod_cache.h"
 #include "mod_arc.h"
 #include "mod_sha256.h"
+#include "mod_names.h"
 #include "mod_normalize.h"
 
 #include <ctype.h>
@@ -83,7 +84,7 @@ const char *mod_cache_blobs(const char *cache, char *out, size_t n) {
 static void host_dir(const char *cache, uint64_t id, char *out, size_t n) { snprintf(out, n, "%s/.hosts/%016llx", cache, (unsigned long long)id); }
 
 void host_index_free(HostIndex *h) {
-    for (int i = 0; i < h->nmods; i++) free(h->mods[i].plan);
+    for (int i = 0; i < h->nmods; i++) free(h->mods[i].plan), free(h->mods[i].names);
     free(h->files);
     memset(h, 0, sizeof *h);
 }
@@ -144,6 +145,13 @@ int host_index_write(const char *cache, const HostIndex *h) {
             const char *end = strchr(line, '\n');
             int len = end ? (int)(end - line) : (int)strlen(line);
             if (len) fprintf(f, "fix = \"%.*s\"\n", len, line);
+            line = end ? end + 1 : NULL;
+        }
+        for (const char *line = m->names; line && *line;) {   /* slot_name = "<color> <name>": a name the host gave a color */
+            const char *end = strchr(line, '\n');
+            char one[MOD_SLOT_NAME_MAX + 4];
+            snprintf(one, sizeof one, "%.*s", end ? (int)(end - line) : (int)strlen(line), line);
+            if (one[0]) put_string(f, "slot_name", one);
             line = end ? end + 1 : NULL;
         }
     }
@@ -234,6 +242,11 @@ int host_index_read(const char *cache, uint64_t host_id, HostIndex *h) {
             if (!p) continue;
             memcpy(p + had, text, l), p[had + l] = '\n', p[had + l + 1] = 0;
             m->plan = p;
+        } else if (!strcmp(key, "slot_name") && get_string(v, text, sizeof text)) {   /* (checked as a manifest's) */
+            char all[MANI_NAMES_MAX * 2 + 64];
+            int o = snprintf(all, sizeof all, "%s%s", m->names ? m->names : "", text);
+            char *clean = o > 0 && (size_t)o < sizeof all ? mani_names_clean(all, (size_t)o) : NULL;
+            if (clean) free(m->names), m->names = clean;
         }
     }
     fclose(f);
@@ -321,7 +334,7 @@ int mod_cache_views(const char *cache, const HostIndex *h, const char *blobs, ch
     snprintf(p, sizeof p, "%s/windowsmash.toml", dir);
     FILE *slots = fopen(p, "wb");
     if (slots) fprintf(slots, "# %s's room: the colors the host plays its mods in (made again each time you join).\n", h->name);
-    int made = 0;
+    int made = 0, order = 0;
     for (int i = 0; i < h->nmods; i++) {
         const HostMod *m = &h->mods[i];
         if (!m->active) continue;
@@ -359,11 +372,24 @@ int mod_cache_views(const char *cache, const HostIndex *h, const char *blobs, ch
             fprintf(info, "\n");
             fclose(info);
         }
-        if (slots && m->fighter[0]) {   /* (every color named: no folder name's -c0Y moves it otherwise) */
+        if (slots) {   /* its place in the host's order (the first wins where two clash), its colors, their names */
             fprintf(slots, "\n[mod.");
             toml_string(slots, key);
-            fprintf(slots, "]\n");
-            for (int c = 0; c < MOD_COLORS; c++) fprintf(slots, "%s.c%02d = \"c%02d\"\n", m->fighter, c, m->to[c] >= 0 ? m->to[c] : c);
+            fprintf(slots, "]\norder = %d\n", ++order);
+            if (m->fighter[0]) {   /* (every color named: no folder name's -c0Y moves it otherwise) */
+                for (int c = 0; c < MOD_COLORS; c++) fprintf(slots, "%s.c%02d = \"c%02d\"\n", m->fighter, c, m->to[c] >= 0 ? m->to[c] : c);
+                for (const char *line = m->names; line && *line;) {   /* "<color> <name>" -> <f>.c0X.name = "<name>" */
+                    const char *end = strchr(line, '\n');
+                    char one[MOD_SLOT_NAME_MAX + 4];
+                    snprintf(one, sizeof one, "%.*s", end ? (int)(end - line) : (int)strlen(line), line);
+                    if (one[0] >= '0' && one[0] <= '7' && one[1] == ' ') {
+                        fprintf(slots, "%s.c%02d.name = ", m->fighter, one[0] - '0');
+                        toml_string(slots, one + 2);
+                        fprintf(slots, "\n");
+                    }
+                    line = end ? end + 1 : NULL;
+                }
+            }
         }
     }
     if (slots) fclose(slots);
@@ -708,6 +734,7 @@ void host_index_update(HostIndex *h, const Manifest *m, const char *blobs, long 
         y->active = 1;
         memcpy(y->to, x->to, sizeof y->to);
         y->plan = x->plan ? strdup(x->plan) : NULL;
+        y->names = x->names ? strdup(x->names) : NULL;
         y->first = next.nfiles;
         for (int k = 0; k < x->nfiles; k++) {
             HostFile f;
@@ -725,6 +752,7 @@ void host_index_update(HostIndex *h, const Manifest *m, const char *blobs, long 
         HostMod *y = &next.mods[next.nmods++];
         *y = *o;
         y->plan = o->plan ? strdup(o->plan) : NULL;   /* (h's goes with it below) */
+        y->names = o->names ? strdup(o->names) : NULL;
         y->active = 0;
         y->first = next.nfiles;
         y->nfiles = 0;
@@ -746,24 +774,35 @@ int mod_room_load_list(const ModList *own, const HostIndex *h, const char *cache
     ModList *room = calloc(1, sizeof *room);
     if (!room) return 0;
     mod_scan(room, dir);   /* the room's mods: read as mods/'s are - config.json, colors, everything */
+    /* the fighters' names of both lists made together (the player's own first: theirs win where both name a
+     * color, as their skins do) - each list's alone would be one msg_name, the other's names lost */
+    ModNames *names = mod_names_on() ? mod_names_new() : NULL;
     ModArcFile *v = NULL, *r = NULL;
-    int n = 0, nr = mod_load_list(room, &r);
-    mod_list_free(room);
-    free(room);
+    int n = 0;
     if (mode == ROOM_OVERLAY && own) {   /* the player's own skins first: they win where they clash */
         ModList *mine = malloc(sizeof *mine);
         if (mine) {
             memcpy(mine, own, sizeof *mine);   /* (a shallow copy: its paths are own's; only enabled changes) */
             for (int i = 0; i < mine->n; i++) if (mine->mods[i].gameplay) mine->mods[i].enabled = 0;
-            n = mod_load_list(mine, &v);
+            n = mod_load_list_names(mine, &v, names);
             free(mine);
         }
     }
-    if (!n) { *out = r; return nr; }
-    ModArcFile *all = realloc(v, sizeof *v * (size_t)(n + nr));
-    if (!all) { mod_load_free(r, nr); *out = v; return n; }
+    int nr = mod_load_list_names(room, &r, names);
+    ModArcFile *all = n + nr ? realloc(v, sizeof *v * (size_t)(n + nr + 2)) : NULL;   /* (+2: the names made) */
+    if (!all && n + nr) {
+        mod_load_free(r, nr);
+        ModArcFile *none = NULL;   /* (no memory: the names left out, freed) */
+        int zn = 0, zc = 0;
+        mod_names_finish(names, room, &none, &zn, &zc);
+        mod_load_free(none, zn);
+        mod_list_free(room);
+        free(room);
+        *out = v;
+        return n;
+    }
     v = all;
-    int mine = n;
+    int mine = n, cap = n + nr + 2;
     for (int i = 0; i < nr; i++) {
         int taken = 0;
         for (int j = 0; j < mine && !taken; j++) taken = !strcmp(v[j].dest, r[i].dest);
@@ -771,10 +810,15 @@ int mod_room_load_list(const ModList *own, const HostIndex *h, const char *cache
         v[n++] = r[i];
     }
     free(r);
-    n = mod_load_audio_pairs(v, n);   /* (the player's samples with the host's bank, or the other way: neither) */
-    for (int i = 0; i < n; i++) if (v[i].bank_id) v[i].bank_id = 1;   /* (the banks of a mod's own: IDs given again, none twice) */
-    mod_load_bank_ids(v, n);
-    qsort(v, (size_t)n, sizeof *v, by_dest);
+    mod_names_finish(names, room, &v, &n, &cap);   /* (cache/mods/names/<the room's>/: its own files) */
+    mod_list_free(room);
+    free(room);
+    if (mine) {
+        n = mod_load_audio_pairs(v, n);   /* (the player's samples with the host's bank, or the other way: neither) */
+        for (int i = 0; i < n; i++) if (v[i].bank_id) v[i].bank_id = 1;   /* (the banks of a mod's own: IDs given again, none twice) */
+        mod_load_bank_ids(v, n);
+    }
+    if (v) qsort(v, (size_t)n, sizeof *v, by_dest);
     *out = v;
     return n;
 }

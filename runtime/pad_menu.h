@@ -6,6 +6,7 @@
  * linux/window.c tells it what the pads do (a control pressed while it listens, the sticks). Saved
  * before the game reads controllers.ini (hle_pad.c, at its first input), so it applies at once. */
 #pragma once
+#include "gpu_input_display.h"   /* (the input display's page: its settings and its preview) */
 
 /* A pad's controls, numbered as hle_pad.c's raw ones (SDL's gamepad buttons), then the triggers and none */
 enum { PC_SOUTH, PC_EAST, PC_WEST, PC_NORTH, PC_BACK, PC_GUIDE, PC_START, PC_LSTICK, PC_RSTICK, PC_LSHOULDER, PC_RSHOULDER,
@@ -26,11 +27,14 @@ typedef struct PadSettings {
     int map[NB_COUNT];   /* PC_* for each console button, or PAD_DEFAULT */
 } PadSettings;
 
-/* The rows: the pad (information), its settings, a row per console button the page offers, Reset; the
- * dead zones' own page (CROW_DEADZONE opens it: each stick's, a test of the sticks, back); the picture
- * (drawn beside the rows), Play */
-enum { CROW_PAD, CROW_LAYOUT, CROW_DEADZONE, CROW_RUMBLE, CROW_BUTTON, CROW_BUTTON_END = CROW_BUTTON + 11, CROW_RESET,
-       CROW_DZ_LEFT, CROW_DZ_RIGHT, CROW_SNAP_LEFT, CROW_SNAP_RIGHT, CROW_DZ_TEST, CROW_DZ_BACK, CROW_PICTURE, CROW_PLAY, CROWS };
+/* The rows: the pad (information), its settings, a row per console button the page offers, Reset, the input
+ * display (CROW_INPUT_DISPLAY opens its page); the dead zones' own page (CROW_DEADZONE opens it: each
+ * stick's, a test of the sticks, back); the input display's page (display.ini's input_display* keys, its
+ * preview in the picture, back); the picture (drawn beside the rows), Play */
+enum { CROW_PAD, CROW_LAYOUT, CROW_DEADZONE, CROW_RUMBLE, CROW_BUTTON, CROW_BUTTON_END = CROW_BUTTON + 11, CROW_RESET, CROW_INPUT_DISPLAY,
+       CROW_DZ_LEFT, CROW_DZ_RIGHT, CROW_SNAP_LEFT, CROW_SNAP_RIGHT, CROW_DZ_TEST, CROW_DZ_BACK,
+       CROW_ID_ON, CROW_ID_CORNER, CROW_ID_SIZE, CROW_ID_OPACITY, CROW_ID_DEADZONE, CROW_ID_RAW, CROW_ID_GAME, CROW_ID_PERCENT,
+       CROW_ID_TRAIL, CROW_ID_BUTTONS, CROW_ID_BACK, CROW_PICTURE, CROW_PLAY, CROWS };
 enum { PAD_EV_NONE, PAD_EV_PLAY };
 
 typedef struct PadMenu {
@@ -45,9 +49,15 @@ typedef struct PadMenu {
     int axes[4];              /* the sticks now (lx, ly, rx, ry; -32768..32767, +y down), for the picture */
     int game_axes[4];         /* ...after the snapback fix, where it is on (linux/window.c: as the game will filter them) */
     int snap_flash[2];        /* a bounce was just ignored on the left, right stick (the test says so) */
+    int input_display;        /* on the input display's page (MENU_BACK: back to the rest) */
+    InputDisplaySettings idisp, idisp_initial;   /* display.ini's (pad_menu_set_display), as changed here */
 } PadMenu;
 
-void pad_menu_init(PadMenu *m, const PadSettings *s);
+void pad_menu_init(PadMenu *m, const PadSettings *s);   /* (the input display's settings: their defaults until set) */
+void pad_menu_set_display(PadMenu *m, const InputDisplaySettings *s);
+/* The input display's preview: the pad drawn (pad, axes, game_axes past its dead zones) with the controls
+ * pressed on it (bits by PC_*, the triggers apart: 0..32767) as the console's buttons they press */
+void pad_menu_view(const PadMenu *m, unsigned long long controls, const int triggers[2], PadView *v);
 int pad_menu_visible(const PadMenu *m, int row);
 int pad_menu_selectable(const PadMenu *m, int row);
 const char *pad_menu_label(int row);

@@ -67,3 +67,6 @@ void mod_room_view(RoomView *v);
 
 /* The text the start-up menu's footer or the overlay shows once (what was applied by itself), "" none */
 const char *mod_room_note(void);
+/* Once per room joined: which WindowSmash is older, the host's or this one's ("" the same, not known, or
+ * said already) - who joins is the only one told */
+const char *mod_room_version_note(void);

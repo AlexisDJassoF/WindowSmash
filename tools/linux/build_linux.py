@@ -220,9 +220,36 @@ def compile_all(jobs, what):
     return not failures
 
 
+def version_stamp(rt_out):
+    """<out>/gen/ws_version.c, made at each link: when this build was made and its runtime code's hash (the
+    same code built again: the same id) - a room's host tells who joins (mod_sync.h's ModVersion). 1 compiled."""
+    h = hashlib.sha256()
+    for top, dirs, files in os.walk(RUNTIME):
+        dirs.sort()
+        for n in sorted(files):
+            if n.endswith((".c", ".h", ".cpp")):
+                path = os.path.join(top, n)
+                h.update(os.path.relpath(path, RUNTIME).replace("\\", "/").encode() + b"\0")
+                with open(path, "rb") as f:
+                    h.update(f.read())
+    ident = h.digest()[:16]
+    src = os.path.join(GEN, "ws_version.c")
+    os.makedirs(GEN, exist_ok=True)
+    with open(src, "w", newline="\n") as f:
+        f.write("/* made by tools/linux/build_linux.py at each link: this build of WindowSmash */\n"
+                f"const unsigned long long ws_version_time = {int(time.time())}ULL;\n"
+                "const unsigned char ws_version_id[16] = {" + ", ".join(str(b) for b in ident) + "};\n")
+    failed = compile_each([(src, os.path.join(rt_out, "ws_version.o"), "-O1")], 1)
+    for _src, err in failed:
+        print(f"FAILED {src}:\n{err[:2000]}")
+    return not failed
+
+
 def link():
     objs = []
     rt_out = os.path.join(OUT, "rt")
+    if not version_stamp(rt_out):
+        return False
     objs += sorted(os.path.join(rt_out, n) for n in os.listdir(rt_out) if n.endswith(".o"))
     for _name, _src, out_dir in modules():
         objs += sorted(os.path.join(out_dir, n) for n in os.listdir(out_dir) if n.endswith(".o"))

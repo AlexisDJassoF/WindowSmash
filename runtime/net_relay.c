@@ -84,6 +84,19 @@ typedef int SOCKET;
 enum { T_JOIN = 1, T_WELCOME, T_REJECT, T_PING, T_PONG, T_DATA, T_MEMBERS, T_LEAVE, T_LIST, T_LISTING, T_LIST_END,
        T_PEERS, T_BCAST, T_PUNCH, T_DIRECT, T_MODGET, T_MODPART };
 #define NAME_LEN 32
+/* This build of WindowSmash (tools/linux/build_linux.py's <out>/gen/ws_version.c, made at each link); a
+ * build without it (Windows, tests) knows none: time 0 */
+#ifndef _WIN32
+extern const unsigned long long ws_version_time __attribute__((weak));
+extern const unsigned char ws_version_id[16] __attribute__((weak));
+#endif
+static void build_version(ModVersion *v) {
+    memset(v, 0, sizeof *v);
+#ifndef _WIN32
+    if (&ws_version_time && &ws_version_id) { v->time = ws_version_time; memcpy(v->id, ws_version_id, sizeof v->id); }
+#endif
+}
+
 #define BUILD_LEN 40
 #define JOIN_SIZE (4 + 8 + 2 * NAME_LEN + BUILD_LEN)
 #define ROOM_MEMBERS 8
@@ -1003,6 +1016,7 @@ static void mods_tick(void) {
         else snprintf(h.mods, sizeof h.mods, "%s", profile);
         mods_cache_file(h.hash_cache, sizeof h.hash_cache, own ? NULL : h.mods);
         h.may_ask = h.lobby ? mods_may_ask : NULL;
+        build_version(&h.version);   /* (who joins says when one of the two games is older) */
         mod_host_set(&h);
     } else if (was) mod_host_set(NULL);
     was = now;
@@ -1500,6 +1514,9 @@ static void start(void) {
 #endif
     ModNet mods = {mods_data, mods_get, mods_part, mods_fight, mods_reachable, mods_peer_name};
     mod_sync_init(&mods);
+    ModVersion me;
+    build_version(&me);
+    mod_sync_set_version(&me);
     if (configured) {
         if (lan_mode) { lan_start(); InitOnceComplete(&once, 0, NULL); return; }
         if (hosting) relay_start();

@@ -35,6 +35,11 @@ static void print(const Manifest *m) {
             printf("plan\t%.*s\n", end ? (int)(end - line) : (int)strlen(line), line);
             line = end ? end + 1 : NULL;
         }
+        for (const char *line = x->names; line && *line;) {   /* the names its host gave its colors */
+            const char *end = strchr(line, '\n');
+            printf("name\t%.*s\n", end ? (int)(end - line) : (int)strlen(line), line);
+            line = end ? end + 1 : NULL;
+        }
     }
 }
 

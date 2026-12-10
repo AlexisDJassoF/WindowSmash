@@ -75,10 +75,57 @@ uint64_t mani_hash(const uint8_t *bytes, size_t n) {
 }
 
 void mani_free(Manifest *m) {
-    for (int i = 0; i < m->nmods; i++) free(m->mods[i].plan);
+    for (int i = 0; i < m->nmods; i++) free(m->mods[i].plan), free(m->mods[i].names);
     for (int i = 0; i < m->nfiles; i++) free(m->files[i].src);
     free(m->files);
     memset(m, 0, sizeof *m);
+}
+
+Manifest mani_copy(const Manifest *m) {
+    Manifest c = *m;
+    c.files = calloc((size_t)(m->nfiles ? m->nfiles : 1), sizeof *c.files);
+    if (c.files) memcpy(c.files, m->files, sizeof *c.files * (size_t)m->nfiles);
+    else c.nfiles = 0, c.nmods = 0;
+    for (int i = 0; i < c.nfiles; i++) c.files[i].src = NULL;
+    for (int i = 0; i < c.nmods; i++) {   /* (its own texts: each copy freed on its own) */
+        c.mods[i].plan = m->mods[i].plan ? strdup(m->mods[i].plan) : NULL;
+        c.mods[i].names = m->mods[i].names ? strdup(m->mods[i].names) : NULL;
+    }
+    return c;
+}
+
+char *mani_names_clean(const char *text, size_t n) {
+    char out[MANI_NAMES_MAX + 1];
+    size_t o = 0;
+    unsigned seen = 0;
+    for (size_t at = 0; at < n;) {
+        const char *line = text + at;
+        const char *end = memchr(line, '\n', n - at);
+        size_t len = end ? (size_t)(end - line) : n - at;
+        at += len + (end != NULL);
+        if (len < 3 || line[0] < '0' || line[0] > '7' || line[1] != ' ' || len - 2 > MOD_SLOT_NAME_MAX) continue;
+        int c = line[0] - '0', good = 1;
+        for (size_t k = 2; k < len && good; k++) good = (unsigned char)line[k] >= 32 && line[k] != 127;
+        if (!good || seen & 1u << c) continue;
+        char name[MOD_SLOT_NAME_MAX + 1];
+        memcpy(name, line + 2, len - 2);
+        name[len - 2] = 0;
+        mod_utf8_whole(name);
+        if (!name[0] || o + strlen(name) + 3 > sizeof out - 1) continue;
+        seen |= 1u << c;
+        o += (size_t)snprintf(out + o, sizeof out - o, "%d %s\n", c, name);
+    }
+    if (!o) return NULL;
+    return strdup(out);
+}
+
+char *mani_names_of(const ModInfo *x) {
+    char text[MANI_NAMES_MAX + 1];
+    size_t o = 0;
+    for (int c = 0; c < MOD_COLORS; c++)
+        if (x->slot_name[c][0] && x->all_colors & 1u << c && !(x->off & 1u << c))
+            o += (size_t)snprintf(text + o, sizeof text - o, "%d %s\n", c, x->slot_name[c]);
+    return o ? mani_names_clean(text, o) : NULL;
 }
 
 const ManiFile *mani_find_file(const Manifest *m, uint64_t sha64, int *mod) {
@@ -294,6 +341,7 @@ int mani_build(Manifest *m, const ModList *l, const ManiOptions *o) {
             m->bytes += bytes;
             static char plan[MANI_PLAN_MAX];   /* (the corrections it is played with: the normalizer's, when Fix was chosen) */
             if (mod_plan_text(x, l->root, plan, sizeof plan) > 0) y->plan = strdup(plan);
+            y->names = mani_names_of(x);   /* (the names its player gave its colors: who joins sees them too) */
         } else {   /* (told by its id alone: its files not kept) */
             for (int k = first; k < m->nfiles; k++) free(m->files[k].src);
             m->nfiles = first;
@@ -374,10 +422,13 @@ static void put_text(Out *o, const char *s, size_t most) { size_t n = strlen(s);
 
 int mani_encode(const Manifest *m, uint8_t **out, size_t *n) {
     Out o = {0};
-    int plans = 0;
-    for (int i = 0; i < m->nmods; i++) plans |= m->mods[i].plan && m->mods[i].plan[0];
+    int plans = 0, names = 0;
+    for (int i = 0; i < m->nmods; i++) {
+        plans |= m->mods[i].plan && m->mods[i].plan[0];
+        names |= m->mods[i].flags & MM_FILES && m->mods[i].names && m->mods[i].names[0];
+    }
     put(&o, MAGIC, 4);
-    put8(&o, plans ? 3 : 2);   /* (no corrections: version 2, what earlier games read) */
+    put8(&o, names ? 4 : plans ? 3 : 2);   /* (no corrections nor names: version 2, what earlier games read) */
     put64(&o, m->host_id);
     char name[MANI_NAME] = {0};
     strncpy(name, m->host, sizeof name);
@@ -413,10 +464,17 @@ int mani_encode(const Manifest *m, uint8_t **out, size_t *n) {
             put(&o, f->sha, 32);
         }
     }
-    for (int i = 0; plans && i < m->nmods; i++) {   /* (version 3: each mod's corrections) */
+    for (int i = 0; (plans || names) && i < m->nmods; i++) {   /* (version 3: each mod's corrections) */
         const char *t = m->mods[i].plan && m->mods[i].flags & MM_FILES ? m->mods[i].plan : "";
         size_t tl = strlen(t);
         if (tl > MANI_PLAN_MAX) tl = 0;
+        put16(&o, (unsigned)tl);
+        put(&o, t, tl);
+    }
+    for (int i = 0; names && i < m->nmods; i++) {   /* (version 4: each mod's colors' names) */
+        const char *t = m->mods[i].names && m->mods[i].flags & MM_FILES ? m->mods[i].names : "";
+        size_t tl = strlen(t);
+        if (tl > MANI_NAMES_MAX) tl = 0;
         put16(&o, (unsigned)tl);
         put(&o, t, tl);
     }
@@ -523,6 +581,12 @@ int mani_parse(Manifest *m, const uint8_t *bytes, size_t n, int lobby, char *err
         if (tl > MANI_PLAN_MAX || !(m->mods[i].plan = malloc(tl + 1))) { drop(&m->mods[i], "corrections too long%s", ""); continue; }
         memcpy(m->mods[i].plan, t, tl);
         m->mods[i].plan[tl] = 0;
+    }
+    for (int i = 0; version >= 4 && i < m->nmods && !in.bad; i++) {   /* each mod's colors' names (a bad line: left out) */
+        unsigned tl = get16(&in);
+        const uint8_t *t = take(&in, tl);
+        if (in.bad || !tl || tl > MANI_NAMES_MAX || !(m->mods[i].flags & MM_FILES)) continue;
+        m->mods[i].names = mani_names_clean((const char *)t, tl);
     }
     if (in.bad) { mani_free(m); snprintf(err, en, "manifest cut short"); return 0; }
     if (in.at != n) { mani_free(m); snprintf(err, en, "%zu bytes past the manifest's end", n - in.at); return 0; }

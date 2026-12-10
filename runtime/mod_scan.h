@@ -40,6 +40,7 @@ typedef struct ModInfo {
     /* the name you gave each of its own colors (windowsmash.toml's <f>.c0X.name; mod-per-slot-names): over
      * the one its name files give it, or the game's; by its own color, so it goes where the color goes. "" none */
     char slot_name[MOD_COLORS][MOD_SLOT_NAME_MAX + 1];
+    int order;              /* windowsmash.toml's order = N (a room's: the host's order, 1 first; 0 none): the list in that order */
     int from_name;                /* the move comes from the folder's name (-c0Y), not windowsmash.toml */
     int conflicts;                /* its files that a mod before it replaces too (only enabled mods) */
     char conflict_with[96];       /* the first such mod's name */
@@ -166,6 +167,11 @@ int mod_colors_tidy_known(const char *root, const uint64_t *hashes, int n);
  * frees it. The count, 0 with none. */
 struct ModArcFile;
 int mod_load_list(const ModList *l, struct ModArcFile **out);
+/* The same with the fighters' names (mod_names.h) of two lists made together (a room's and the player's own):
+ * l's name files read into names, not loaded - the caller's mod_names_finish makes them, after both (the
+ * first list added naming a color first wins). names NULL: as mod_load_list with mod_names_on() off. */
+struct ModNames;
+int mod_load_list_names(const ModList *l, struct ModArcFile **out, struct ModNames *names);
 void mod_load_free(struct ModArcFile *files, int n);
 /* The banks of a mod's own in the list (bank_id set): their IDs given again, in its order, none twice
  * (two lists put together: the room's and the player's own) */
