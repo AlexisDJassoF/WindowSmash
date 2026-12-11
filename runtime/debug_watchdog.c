@@ -84,12 +84,14 @@ static DWORD WINAPI watchdog(void *unused) {
 }
 
 extern uint64_t gfx_stat_textures;   /* (gpu_d3d11.c's: textures made) */
+extern uint64_t gpu_stat_dispatches;   /* (gpu.c's: compute launches) */
 void watchdog_present(void) {
     last_present = GetTickCount64();
     presented++;
     static U64 first;   /* (20 s of frames: the mods work - mod_recovery.h) */
     if (!first) first = last_present;
     if (presented % 60 == 0) mod_recovery_frames((int)((last_present - first) / 1000), gfx_stat_textures);   /* (frames, and the menus' textures) */
+    if (presented % 60 == 0) mod_recovery_battle_frames((int)((last_present - first) / 1000), gpu_stat_dispatches);   /* (a battle's load that never ends) */
     if (started < 0) {   /* the first frame: start (once) */
         const char *v = getenv("SSBU_WATCHDOG");
         started = !v || atoi(v) != 0;

@@ -69,6 +69,18 @@ int mod_recovery_last_good(const char *dir, char keys[][128], int max);
 /* A mod file the game read (mod_arc_read's): kept with the 7 before it, without a lock */
 void mod_recovery_read_file(const char *mod, const char *path);
 
+/* A battle's load that never ends (openspec mod-room-consistency: two Lucas with voices of their own left
+ * a room on its loading screen, the game presenting frames all along). Once the session is running (the
+ * menus loaded), a mod file under fighter/.../model/ read arms it; REC_BATTLE_RUNS compute launches since
+ * (the battle runs, some 1500 a second: a loading screen's are a few hundred in all) disarm it;
+ * REC_BATTLE_STUCK_S seconds of frames with no read and no launch: 1, once for that load.
+ * s: seconds of frames so far, compute: compute launches so far. Only told in the log: nothing is written. */
+#define REC_BATTLE_STUCK_S 60
+#define REC_BATTLE_RUNS 1000
+int mod_recovery_battle(int s, uint64_t compute);
+/* The mod files read last, oldest first: "<mod>: <path>; ..." into out ("" none) */
+void mod_recovery_last_reads(char *out, unsigned n);
+
 /* ---- the runtime's ---------------------------------------------------------------------------- */
 /* cache/mods (next to mods/): into out */
 const char *mod_recovery_dir(char *out, unsigned n);
@@ -87,6 +99,8 @@ struct ModArcFile;
 int mod_recovery_session(const struct ModArcFile *files, int n);
 /* watchdog: frames presented for a while (running), or none for 30 s (frozen), or again after it */
 void mod_recovery_frames(int presenting_for_s, uint64_t textures);
+/* watchdog, each second of frames: mod_recovery_battle, and its line in the log when it says so */
+void mod_recovery_battle_frames(int presenting_for_s, uint64_t compute);
 void mod_recovery_frozen(void);
 void mod_recovery_thawed(void);
 void mod_recovery_close(void);   /* the window closed normally (or the program starts itself again) */

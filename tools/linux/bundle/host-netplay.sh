@@ -14,7 +14,9 @@ export SSBU_NET_NAME="${SSBU_NET_NAME:-$USER}" SSBU_NET_ROOM="${SSBU_NET_ROOM:-s
 export SSBU_NET_MODE=launcher   # (this launcher's choice, not netplay.ini's: the menu's Network page starts on As launched)
 rm -f netplay_address.txt
 mkdir -p build
-./ssbu dump/modules --status 30 > build/play.log 2>&1 &
+elsewhere=$(mods_elsewhere)   # (the other folder of the game here, its mods set otherwise: said, and kept in the log)
+[ -z "$elsewhere" ] || printf '%s\n' "$elsewhere"
+{ [ -z "$elsewhere" ] || printf '%s\n' "$elsewhere"; ./ssbu dump/modules --status 30; } > build/play.log 2>&1 &
 echo
 echo "Starting the game as host of room \"$SSBU_NET_ROOM\"..."
 echo "In the game: Online > Local Wireless > Create a Room. The others pick your room from the list."

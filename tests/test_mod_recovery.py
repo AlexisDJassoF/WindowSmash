@@ -119,6 +119,57 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual((got['failed'], got['running'], got['suspect'], got['path']), ('5', '0', 'Scott', scott))
         self.assertNotIn('Scott', self.session('good').get('good', ''))   # (never "these mods work")
 
+    # ---- a battle's load that never ends (openspec mod-room-consistency) ---------------------------
+    def battle(self, *steps):
+        """([battle=... each], reads=... or None) of one session"""
+        r = subprocess.run([str(self.rec_exe), str(self.cache), *steps], capture_output=True, text=True, timeout=30)
+        lines = r.stdout.splitlines()
+        reads = next((l[6:] for l in lines if l.startswith('reads=')), None)
+        return [int(l[7:]) for l in lines if l.startswith('battle=')], reads
+
+    MIDNA = ('file', 'Skull Kid', 'fighter/lucas/model/body/c06/model.numdlb', 'file', 'Midna', 'fighter/lucas/model/body/c04/model.numdlb',
+             'file', 'Midna', 'sound/bank/fighter_voice/vc_lucas_c04.nus3audio')
+
+    def test_a_battle_that_never_loads_is_told_once(self):
+        # (Martin's log: Lucas's models read, then frames and no compute launch for minutes)
+        got, reads = self.battle('begin', 'Midna:1,Skull Kid:2', 'running', 'battle', '100', '1510804', *self.MIDNA,
+                                 'battle', '101', '1510804', 'battle', '160', '1510804', 'battle', '161', '1510804', 'battle', '230', '1510804')
+        self.assertEqual(got, [0, 0, 0, 1, 0])   # (armed at 101: 59 s nothing, 60 s told, then not again)
+        self.assertEqual(reads, 'Skull Kid: fighter/lucas/model/body/c06/model.numdlb; Midna: fighter/lucas/model/body/c04/model.numdlb; '
+                                'Midna: sound/bank/fighter_voice/vc_lucas_c04.nus3audio')
+        self.assertEqual(self.last()['failed'], '1')   # (only told: the session file as it was, not a failure of its own)
+
+    def test_a_battle_that_starts_is_not_told(self):
+        got, _ = self.battle('begin', 'Midna:1', 'running', *self.MIDNA, 'battle', '100', '5', 'battle', '101', '1600',
+                             'battle', '200', '1600', 'battle', '300', '1600')   # (a battle: some 1500 launches a second; then menus)
+        self.assertEqual(got, [0, 0, 0, 0])
+
+    def test_a_slow_loading_screen_still_tells_it(self):
+        # (Kit Bodega on Samus c00 with the fix of 2.4: 56 launches, then 285 over half a minute of loading)
+        steps = ['battle', '55', '0', 'file', 'Kit Bodega', 'fighter/samus/model/body/c00/model.numdlb']
+        steps += [x for t, c in zip(range(56, 86, 2), range(19, 286, 19)) for x in ('battle', str(t), str(c))]
+        got, _ = self.battle('begin', 'Kit Bodega:1', 'running', *steps, 'battle', '143', '285', 'battle', '144', '285')   # (the last launch at 84: told 60 s on)
+        self.assertEqual(got[-2:], [0, 1])
+        self.assertEqual(sum(got), 1)
+
+    def test_the_loading_screens_launches_still_tell_it(self):
+        # (Samus Kit Bodega's log: 285 launches while loading, then none for good)
+        got, reads = self.battle('begin', 'Kit Bodega:1', 'running', 'battle', '70', '0',
+                                 'file', 'Kit Bodega', 'fighter/samus/model/gun/c00/model.nusktb', 'battle', '71', '0',
+                                 'battle', '72', '120', 'battle', '73', '285', 'battle', '120', '285', 'battle', '133', '285')
+        self.assertEqual(got, [0, 0, 0, 0, 0, 1])   # (60 s from the last launch)
+        self.assertEqual(reads, 'Kit Bodega: fighter/samus/model/gun/c00/model.nusktb')
+
+    def test_the_start_ups_reads_are_not_a_battle(self):
+        # (the game reads fighters' models before its menus: the title's scene)
+        got, _ = self.battle('begin', 'Midna:1', *self.MIDNA, 'battle', '10', '0', 'running', 'battle', '30', '0', 'battle', '200', '0')
+        self.assertEqual(got, [0, 0, 0])
+
+    def test_portraits_alone_do_not_arm_it(self):
+        got, _ = self.battle('begin', 'Midna:1', 'running', 'battle', '20', '0', 'file', 'Midna', 'ui/replace/chara/chara_0/chara_0_lucas_04.bntx',
+                             'battle', '21', '0', 'battle', '200', '0')
+        self.assertEqual(got, [0, 0, 0])
+
     def test_stuck_then_killed(self):
         self.session('begin', 'Scott:2', 'file', 'Scott', 'ui/param/database/ui_bgm_db.prc', 'frames', '95', '12')
         self.assertEqual(self.last()['failed'], '5')

@@ -31,7 +31,7 @@ typedef uint64_t u64;
 #define RAW_BLOCK (128u * 1024)
 #define LOW40 ((1ull << 40) - 1)
 #define CACHE_MAGIC "SSBUMODS"
-#define CACHE_VERSION 30  /* (raise it when the table this builds changes; 2: every region of a regional file; 3: sound pairs; 4: models needing new files; 6: new FileData; 7: on, not for sounds; 9: voices on, cheers out; 10: params of another version; 11: last file stays last; 12: new files; 13: their flags; 14: their folder's FileData moved; 15: laid out in index order; 16: in the order the game reads them; 17: a slot something reads is not taken; 18: own files where they are; 19: their voices not regional; 20: bank IDs the game's; 21: their BINF the game's; 22: each color whole; 23: a body by its bones; 24: regional files kept whole on replace and reshare; 25: native one-slot effects and trails patched and indexed in search table; 26: cross-body slot cloning for Inkling; 27: auto .numshexb repair/synthesis, 0-mesh hiding, unlisted .nutexb registration, missing tex/mat fallbacks; 28: fix numshexb AllData name offset 0x60, MeshObject bsphere offset +0x5c, and hdr_tot validation; 29: .numshexb checked by count and names only, its spheres around its meshes, SSBU_MODS_REPAIR switches; 30: the fighters' names per color, msg_name and ui_chara_db made in cache/mods/names) */
+#define CACHE_VERSION 32  /* (raise it when the table this builds changes; 2: every region of a regional file; 3: sound pairs; 4: models needing new files; 6: new FileData; 7: on, not for sounds; 9: voices on, cheers out; 10: params of another version; 11: last file stays last; 12: new files; 13: their flags; 14: their folder's FileData moved; 15: laid out in index order; 16: in the order the game reads them; 17: a slot something reads is not taken; 18: own files where they are; 19: their voices not regional; 20: bank IDs the game's; 21: their BINF the game's; 22: each color whole; 23: a body by its bones; 24: regional files kept whole on replace and reshare; 25: native one-slot effects and trails patched and indexed in search table; 26: cross-body slot cloning for Inkling; 27: auto .numshexb repair/synthesis, 0-mesh hiding, unlisted .nutexb registration, missing tex/mat fallbacks; 28: fix numshexb AllData name offset 0x60, MeshObject bsphere offset +0x5c, and hdr_tot validation; 29: .numshexb checked by count and names only, its spheres around its meshes, SSBU_MODS_REPAIR switches; 30: the fighters' names per color, msg_name and ui_chara_db made in cache/mods/names; 31: no dummy path for a FileInfo only its own path names; 32: a path several directories name names its own directory's) */
 
 int mod_arc_from_cache;
 
@@ -230,6 +230,9 @@ typedef struct Build {
     Job *jobs; u32 njobs, capjobs;
     u8 *new_paths; u32 nnew_paths;
     u8 *new_ii; u32 nnew_ii;
+    u32 *ii_paths;                 /* per FileInfoIndex: how many paths name it (keep_source_path; made when first needed) */
+    u64 home;                      /* the directory the file being placed is of (fighter/<f>/cNN's hash40; 0 none): unshare_to */
+    u8 *at_home;                   /* per path: it names its home directory's child (made when first needed) */
     u8 *mem; u64 nmem;             /* originals given back, as frames */
     u32 unshared, reshared, identical, skipped;
     /* (mod-support 1.4h; SSBU_MODS_FRESH=0 turns it off) A child whose slot (start + k) is another
@@ -340,6 +343,18 @@ static int keep_source_path(Build *B, u32 ii, u32 pi) {
     Table *T = &B->T;
     u32 shared_info = rd32(E(T, info_indices, ii) + 4);
     if (shared_info >= T->infos.count || rd32(E(T, infos, shared_info)) != pi) return 1;
+    if (!B->ii_paths) {
+        B->ii_paths = calloc(T->info_indices.count ? T->info_indices.count : 1, sizeof *B->ii_paths);
+        if (!B->ii_paths) return 0;
+        for (u32 i = 0; i < T->paths.count; i++) {
+            u32 j = (u32)(rd64(E(T, paths, i)) >> 40);
+            if (j < T->info_indices.count) B->ii_paths[j]++;
+        }
+    }
+    /* No other path names it: the FileInfo is pi's own, which no other color shares (Samus c00's
+     * met_samus_001_col.nutexb and model.numdlb). A path kept for it would leave the directory's child
+     * naming the dummy instead of pi, and a battle with a skin moved onto Samus c00 never loaded. */
+    if (B->ii_paths[ii] <= 1) return 1;
     u8 *p = realloc(B->new_paths, (u64)(B->nnew_paths + 1) * 32);
     if (!p) return 0;
     B->new_paths = p;
@@ -349,6 +364,7 @@ static int keep_source_path(Build *B, u32 ii, u32 pi) {
     wr64(dummy, (full & 0xFFFFFFFFull) | 0xFFull << 32 | (u64)ii << 40);
     wr32(E(T, infos, shared_info), T->paths.count + B->nnew_paths);
     B->nnew_paths++;
+    B->ii_paths[ii]++;   /* (the dummy names it: unshare_to takes pi off it) */
     return 1;
 }
 
@@ -392,8 +408,16 @@ static int unshare_to(Build *B, u32 info, u32 d, u32 k, u32 pi, u32 data) {
         u8 *f = E(T, infos, info) + 12;
         wr32(f, rd32(f) & ~0x8000u);
     }
+    /* A path several directories name (Samus c00's body: fighter/samus/c00 and fighter/szerosuit/cmn) names
+     * its own directory's child: the other one's, the game waits for a file of a directory the battle never
+     * loads (a skin moved onto Samus c00 never loaded) */
+    int home = B->home && d < T->dirs.count && (rd64(E(T, dirs, d)) & LOW40) == B->home;
+    if (B->home && !B->at_home && !(B->at_home = calloc(T->paths.count ? T->paths.count : 1, 1))) return 0;
+    if (B->home && B->at_home[pi] && !home) { B->unshared++; return 1; }
+    if (home) B->at_home[pi] = 1;
     u8 *path = E(T, paths, pi);
     wr64(path, (rd64(path) & LOW40) | (u64)my_ii << 40);
+    if (B->ii_paths && B->ii_paths[ii]) B->ii_paths[ii]--;   /* (pi names its own FileInfoIndex now) */
     B->unshared++;
     return 1;
 }
@@ -2396,6 +2420,10 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
         int f = order[n];
         if (pidx[f] < 0) continue;
         u32 pi = (u32)pidx[f];
+        char fighter[64], home[96];
+        int color;
+        B->home = parse_fighter_color(files[f].dest, fighter, sizeof fighter, &color)
+                  && snprintf(home, sizeof home, "fighter/%s/c%02d", fighter, color) < (int)sizeof home ? hash40(home) & LOW40 : 0;
         for (u32 x = pstart[pi]; x < pstart[pi + 1]; x++) {
             u32 info = pinfo[x];
             for (u32 c = B->cstart[info]; c < B->cstart[info + 1]; c++) {
@@ -2430,10 +2458,18 @@ static int build(ModArc *a, Build *B, u64 arc_size, const u8 head[0x38]) {
                     }
                     if (!unshare(B, info, d, k, pi)) goto fail;
                 }
+                if (B->home && (rd64(E(T, dirs, d)) & LOW40) == B->home) {   /* (its own directory's, kept where it is: the path names it, as unshare_to) */
+                    if (!B->at_home && !(B->at_home = calloc(T->paths.count ? T->paths.count : 1, 1))) goto fail;
+                    B->at_home[pi] = 1;
+                    u8 *path = E(T, paths, pi);
+                    wr64(path, (rd64(path) & LOW40) | (u64)rd32(E(T, infos, info) + 4) << 40);
+                }
                 if (!job_put(B, folder, own, SEG_MOD, (u64)f, file_frame_size(fsize(a, f)), fsize(a, f), 3, 1)) goto fail;
             }
         }
     }
+
+    B->home = 0;   /* (the others: as before) */
 
     if (nclones) {
         int ok = apply_body_clones(B, clones, nclones, pstart, pinfo);
@@ -3015,7 +3051,7 @@ int mod_arc_setup(ModArc *a, uint64_t arc_size, const ModArcIO *io, const ModArc
     B.A = a;
     ok = patches_alloc(a) && build(a, &B, arc_size, head);
     free(B.T.t); free(B.cstart); free(B.child); free(B.referenced); free(B.jobs);
-    free(B.new_paths); free(B.new_ii); free(B.mem);
+    free(B.new_paths); free(B.new_ii); free(B.ii_paths); free(B.at_home); free(B.mem);
     free(B.fresh_datas);
     free(B.adds); free(B.relocs); free(B.add_infos); free(B.new_i2d); free(B.moved_folder);
     if (ok) {

@@ -471,7 +471,7 @@ int mod_normalize_analyze(const ModInfo *m, const char *root, ModReport *out) {
                      tones, tones - count);
         char why[96] = "";
         if (shared > 1) snprintf(why, sizeof why, " (the game's ID %u is shared by %d colors)", gid, shared);
-        ok = ok && add(r, mb >= 0 ? mb : k, NR_OWN_BANK, NF_FIXABLE, mb >= 0 ? NFIX_REPLACE : NFIX_ADD, bank,
+        ok = ok && add(r, mb >= 0 ? mb : k, NR_OWN_BANK, NF_APPLIED, mb >= 0 ? NFIX_REPLACE : NFIX_ADD, bank,
                        "%s: %s with an ID of the mod's own%s", bank, mb >= 0 ? "the mod's bank served" : "a copy of the game's bank served", why);
     }
     /* the game's databases a mod changes (music, series, stages, sound labels) while what they name cannot
@@ -751,34 +751,53 @@ static int room_plan(const ModInfo *m, const char *root, ModReport *plan) {
     return plan->n > 0;
 }
 
+/* Up to its extension: "a/vc_lucas_c04.nus3audio" and "a/vc_lucas_c04.nus3bank" are one sound's */
+static int same_stem(const char *a, const char *b) {
+    const char *da = strrchr(a, '.'), *db = strrchr(b, '.');
+    size_t la = da ? (size_t)(da - a) : strlen(a), lb = db ? (size_t)(db - b) : strlen(b);
+    return la == lb && !strncmp(a, b, la);
+}
+
+/* The banks of its own the analysis always applies (NR_OWN_BANK) added to plan - after the room's plan or
+ * the verdict's manifest, which may have one for the same bank already (a host on version 5: kept once).
+ * Only where its sound is served at the bank's path: a voice the plan hides, or left at a path the game
+ * does not read (+us_en undecided), gets none. 0 out of memory */
+static int add_own_banks(const ModInfo *m, const char *root, uint64_t hash, ModReport *plan) {
+    ModReport r;
+    if (!mod_report_get(m, root, hash, &r)) return 1;   /* (cannot be read: loaded as it is, as before) */
+    int ok = 1, given = plan->n;
+    for (int i = 0; i < r.n && ok; i++) {
+        const ModFinding *x = &r.v[i];
+        if (x->rule != NR_OWN_BANK || x->kind != NF_APPLIED || x->file < 0 || !x->served[0]) continue;
+        const char *at = m->paths[x->file];
+        int skip = 0;
+        for (int k = 0; k < given && !skip; k++) {
+            const ModFinding *y = &plan->v[k];
+            if (y->rule == NR_OWN_BANK && !strcmp(y->served, x->served)) skip = 1;   /* (the host's already) */
+            else if (y->file == x->file && y->fix == NFIX_HIDE) skip = 1;
+            else if (y->file == x->file && y->fix == NFIX_RENAME && y->served[0]) at = y->served;
+        }
+        if (!skip && same_stem(at, x->served)) ok = add(plan, x->file, NR_OWN_BANK, NF_APPLIED, x->fix, x->served, "%s", "");
+    }
+    mod_report_free(&r);
+    return ok;
+}
+
 int mod_plan_get(const ModInfo *m, const char *root, uint64_t hash, ModReport *plan, char *dir, size_t n) {
     memset(plan, 0, sizeof *plan);
     const char *off = getenv("SSBU_MODS_NORMALIZE");
     if (off && !strcmp(off, "0")) return 0;
     char file[2400];
     mod_dir_of(root, hash, dir, n);
-    if (room_plan(m, root, plan)) {   /* (a room's mod: the host's corrections, whatever is kept here) */
-        if (!make_copies(m, dir, plan)) {
-            int w = 0;
-            for (int i = 0; i < plan->n; i++) {
-                char p[4096];
-                struct stat st;
-                snprintf(p, sizeof p, "%s/%s", dir, plan->v[i].served);
-                if (plan->v[i].fix == NFIX_ADD && stat(p, &st)) continue;
-                plan->v[w++] = plan->v[i];
-            }
-            plan->n = w;
+    /* the room's corrections (the host's, whatever is kept here), else the player's Fix */
+    if (!room_plan(m, root, plan) && mod_verdict_get(root, hash) == VERDICT_FIX) {
+        snprintf(file, sizeof file, "%s/manifest.txt", dir);
+        if (!report_load(m, file, 1, plan)) {   /* (fixed, but its folder gone: written again) */
+            char err[256];
+            if (!mod_normalize_decide(m, root, VERDICT_FIX, err, sizeof err) || !report_load(m, file, 1, plan)) memset(plan, 0, sizeof *plan);
         }
-        if (plan->n) return 1;
-        mod_report_free(plan);
-        return 0;
     }
-    if (mod_verdict_get(root, hash) != VERDICT_FIX) return 0;
-    snprintf(file, sizeof file, "%s/manifest.txt", dir);
-    if (!report_load(m, file, 1, plan)) {   /* (fixed, but its folder gone: written again) */
-        char err[256];
-        if (!mod_normalize_decide(m, root, VERDICT_FIX, err, sizeof err) || !report_load(m, file, 1, plan)) return 0;
-    }
+    if (!add_own_banks(m, root, hash, plan)) { mod_report_free(plan); return 0; }
     if (!make_copies(m, dir, plan)) {   /* (an added file missing: that correction is left out) */
         int w = 0;
         for (int i = 0; i < plan->n; i++) {
@@ -812,6 +831,8 @@ int mod_plan_text(const ModInfo *m, const char *root, char *out, size_t n) {
         mod_dir_of(root, hash, dir, sizeof dir);
         snprintf(file, sizeof file, "%s/manifest.txt", dir);
         if (!report_load(m, file, 1, &plan)) return 0;
+        /* (its banks of its own: applied anyway by who joins on this version, sent for one on an older) */
+        if (!add_own_banks(m, root, hash, &plan)) { mod_report_free(&plan); return 0; }
     }
     size_t o = 0;
     for (int i = 0; i < plan.n && o < n; i++) {

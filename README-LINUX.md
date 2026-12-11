@@ -109,6 +109,9 @@ players see and keeps it in `online_name.txt`.
 the program, its libraries, the module images, fonts, the shader index and the shaders played so far,
 clean - no save, no mods, no settings. Running it again replaces it (`--install` also installs it on
 this PC). The game's data (the NCA and `romfs_patch.bin`) stays out: each PC needs its own.
+It also gives the launchers and `scripts/` of the `dist-linux/ssbu-linux` folder beside it (the one
+`run.sh` plays from) this AppImage's, keeping that folder's own lines naming the game data: the two never
+start with different launchers.
 
 On another PC:
 
@@ -116,7 +119,7 @@ On another PC:
     ./WindowSmash-x86_64.AppImage --install     # to ~/Applications/WindowSmash.AppImage and the applications menu
     ~/Applications/WindowSmash.AppImage         # online; --offline, --lan, --host, --join, --unlock, --deps
     ~/Applications/WindowSmash.AppImage --update /path/to/the/new/WindowSmash-x86_64.AppImage
-    ~/Applications/WindowSmash.AppImage --import /path/to/the/old/ssbu-linux   # its settings and the shaders it compiled
+    ~/Applications/WindowSmash.AppImage --import /path/to/the/old/ssbu-linux   # its settings, mods and the shaders it compiled
 
 A clean start from the AppImage uses the port's own Vulkan renderer (`renderer = vulkan` in its `display.ini`),
 the one the visual fixes are in. The AppImage is read-only; everything the game writes goes to its data folder,
@@ -129,6 +132,18 @@ touches `save/`, `mods/`, the settings or the shaders you compiled. Its links go
 `.appimage`, to the AppImage's mount, so the next starts with the same AppImage only make that link
 again (`.appimage-stamp` says which AppImage the folder was laid out for). A new AppImage needs FUSE (`fusermount`,
 there on most desktops).
+
+**Two folders of the game on one PC.** The AppImage's data folder and an `ssbu-linux` folder (`run.sh`)
+each have their own mods, `mods/windowsmash.toml` (colors moved, left out, named) and
+`cache/mods/verdicts.txt` (what was chosen when a mod was checked): a room hosted from one is not the one
+hosted from the other. Every launcher compares them and, where a mod both have is set otherwise, says so
+before the game starts and at the top of `build/play.log` (nothing is changed):
+
+    Mods set otherwise in /home/me/.local/share/WindowSmash (this start uses this folder's; nothing was changed):
+      Midna: lucas.c00 c04 here, c05 in /home/me/.local/share/WindowSmash
+
+`--import <ssbu-linux>` brings that folder's mods (the ones the data folder lacks; one it has is left
+as it is) with its `windowsmash.toml` and `verdicts.txt` (the data folder's kept as `*.before-import`).
 
 Before the game starts, the AppImage checks its data folder (`scripts/preflight.sh`). From the
 applications menu, where there is no terminal, it says so in a dialog (zenity, kdialog or a
@@ -510,13 +525,17 @@ When the menu opens, each enabled mod is checked once (again only when its files
 mods are fine. Some, made for ARCropolis, load better with a fix, and the menu asks about each of those
 in turn, on the Mods page:
 
-- **Its sound bank of its own.** Most of a fighter's eight colors share one sound bank in the game.
-  A voice mod for one color, with that shared bank, can take over the voice of the same fighter's
-  other colors in a match. Fixed, the mod's color gets a bank with an ID of its own (a copy of the
-  game's bank, when the mod brings only the sounds).
 - **A region suffix** (`vc_<fighter>_c04+us_en.nus3audio`): served without it, so the game finds it.
 - **A voice of no color** in a mod of one color: served as that color's, so the other colors keep
   theirs.
+
+One fix is always made, without asking: **a sound bank of its own**. Most of a fighter's eight colors
+share one sound bank in the game (all of Lucas's are 4040, all of Ganondorf's 4023). A voice mod for one
+color with that shared bank takes over the voice of the same fighter's other colors in a match (Big
+Smoke's voice on Dr. Eggman), and two of them in one match can leave it on its loading screen (Midna and
+Skull Kid on Lucas). So each such color gets a bank with an ID of its own (a copy of the game's bank,
+when the mod brings only the sounds), at the color the mod is moved to - whatever was chosen for the
+mod, and in a room whatever the host chose. The log says `served as "vc_lucas_c04" with the mod's own ID …`.
 
 It also warns about what it can't fix: fewer sounds than the bank expects, a sound file that can't be
 read (it isn't loaded), files that change every color of the fighter.
@@ -575,7 +594,9 @@ which mod it was loading at the time, and offers:
 The game counts as started once its menus have loaded (frames for 20 seconds and its menus' textures
 made), not merely when frames come: a loading screen makes frames too. After 90 seconds on the loading
 screen the log says so (`[mods] … still loading`) and names the mod it read last; close the game
-then, even normally, and the next start offers to disable that mod.
+then, even normally, and the next start offers to disable that mod. A match that stays on its loading
+screen once the menus have loaded gets a line too, after 60 seconds: `[mods] the battle has been
+loading for 60 s; last mod files asked for: …` - send that `build/play.log` with the report.
 
 Nothing is ever deleted. If it fails twice in a row with the same mods and nobody chose anything,
 the game starts without them (they stay enabled) and says so. To start without mods on purpose,

@@ -100,6 +100,12 @@ typedef struct Reconcile {
 typedef struct OwnFiles { ManiFile *files; int n; } OwnFiles;
 /* old: the host's index (nmods 0: none); own: the player's files (NULL: none) */
 void mod_reconcile(const Manifest *m, const HostIndex *old, const char *blobs, const OwnFiles *own, Reconcile *r);
+/* The player's own copy of each of the manifest's mods (a mod of theirs of the same name, l's): how many of
+ * the host's files it lacks or has with another content, into differ[i] for manifest mod i (0: the same, or
+ * no copy of theirs; files only the player's copy has are not counted - a host leaves its colors off out).
+ * own: the player's files (mani_hash_all's of l). How many mods differ (openspec mod-room-consistency:
+ * three copies of one mod, each player playing another without knowing it) */
+int mod_copies_differ(const Manifest *m, const ModList *l, const OwnFiles *own, int *differ);
 /* The queue for mod_fetch_start: every file the accepted mods lack. *files and *origins malloc'd. */
 int mod_fetch_list(const Manifest *m, const Reconcile *r, const char *blobs, const OwnFiles *own, FetchFile **files, int *n,
                    FetchOrigin **origins, int *norigins);

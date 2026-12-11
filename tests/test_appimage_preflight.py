@@ -453,3 +453,88 @@ class PrepareTests(unittest.TestCase):
         (self.data / 'run.sh').write_text('old\n')
         self.prepare()
         self.assertEqual((self.data / 'run.sh').read_text(), 'echo run\n')
+
+    # ---- --import brings the mods and their settings (openspec mod-room-consistency) ---------------
+    def test_import_brings_the_mods_and_their_settings(self):
+        pkg = Path(self.temp.name) / 'ssbu-linux'
+        for path, text in {'mods/Midna/fighter/lucas/model/body/c00/model.numdlb': 'midna',
+                           'mods/.Mettaton NEO/fighter/samus/model/body/c00/model.numdlb': 'off',
+                           'mods/KitBodega/fighter/rockman/model/body/c01/model.numdlb': 'theirs',
+                           'mods/windowsmash.toml': '[mod."Midna"]\nlucas.c00 = "c04"\n',
+                           'cache/mods/verdicts.txt': '0000000000000001\tfix\tMidna\n'}.items():
+            (pkg / path).parent.mkdir(parents=True, exist_ok=True)
+            (pkg / path).write_text(text)
+        mine = self.data / 'mods/KitBodega/fighter/rockman/model/body/c01/model.numdlb'
+        mine.parent.mkdir(parents=True)
+        mine.write_text('mine')
+        (self.data / 'mods/windowsmash.toml').write_text('[mod."Midna"]\nlucas.c00 = "c05"\n')
+        env = dict(os.environ, APPDIR=str(self.appdir), APPIMAGE=str(self.image), WINDOWSMASH_HOME=str(self.data), HOME=self.temp.name)
+        r = subprocess.run(['bash', str(self.appdir / 'AppRun'), '--import', str(pkg)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('2 mods copied', r.stdout)
+        self.assertEqual((self.data / 'mods/Midna/fighter/lucas/model/body/c00/model.numdlb').read_text(), 'midna')
+        self.assertTrue((self.data / 'mods/.Mettaton NEO').is_dir())     # (a disabled one too, still disabled)
+        self.assertEqual(mine.read_text(), 'mine')                       # (a mod it has: not mixed with the other's)
+        self.assertEqual((self.data / 'mods/windowsmash.toml').read_text(), '[mod."Midna"]\nlucas.c00 = "c04"\n')
+        self.assertEqual((self.data / 'mods/windowsmash.toml.before-import').read_text(), '[mod."Midna"]\nlucas.c00 = "c05"\n')
+        self.assertEqual((self.data / 'cache/mods/verdicts.txt').read_text(), '0000000000000001\tfix\tMidna\n')
+        self.assertFalse((self.data / 'cache/mods/verdicts.txt.before-import').exists())   # (none here before)
+        self.assertEqual((self.data / '.package-folder').read_text().strip(), str(pkg))
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'bash and a Linux layout')
+class ModsElsewhereTests(unittest.TestCase):
+    """scripts/common.sh's mods_elsewhere: the AppImage's data folder and an ssbu-linux folder, their mods set
+    otherwise, said (openspec mod-room-consistency)."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='elsewhere-test-')
+        self.addCleanup(self.temp.cleanup)
+        top = Path(self.temp.name)
+        self.pkg, self.data = top / 'ssbu-linux', top / 'data'
+        for d in (self.pkg, self.data):
+            (d / 'scripts').mkdir(parents=True)
+            shutil.copy(SCRIPTS / 'common.sh', d / 'scripts/common.sh')
+            for m in ('Midna', 'Skull Kid', 'Only Here'):
+                (d / 'mods' / m).mkdir(parents=True)
+        (self.data / '.appimage-files').write_text('copy run.sh\n')
+
+    def put(self, folder, toml=None, verdicts=None):
+        if toml is not None:
+            (folder / 'mods/windowsmash.toml').write_text(toml)
+        if verdicts is not None:
+            (folder / 'cache/mods').mkdir(parents=True, exist_ok=True)
+            (folder / 'cache/mods/verdicts.txt').write_text('# WindowSmash: ...\n' + verdicts)
+
+    def elsewhere(self, folder):
+        env = {'PATH': os.environ['PATH'], 'HOME': self.temp.name, 'WINDOWSMASH_HOME': str(self.data), 'LC_ALL': 'C'}
+        r = subprocess.run(['bash', '-c', 'set +u; . ./scripts/common.sh; mods_elsewhere'], cwd=folder, env=env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stderr, '')
+        return r.stdout.splitlines()
+
+    def test_the_package_tells_the_appimages_differences(self):
+        self.put(self.pkg, '[mod."Midna"]\nlucas.c00 = "c04"\nlucas.c00.name = "Midna"\n', '00aa\tfix\tMidna\n00bb\tfix\tSkull Kid\n')
+        self.put(self.data, '[mod."Midna"]\nlucas.c00 = "c05"\nlucas.c00.name = "Other"\n', '00aa\tkeep\tMidna\n00bb\tfix\tSkull Kid\n')
+        out = self.elsewhere(self.pkg)
+        self.assertTrue(out[0].startswith(f'Mods set otherwise in {self.data} '), out)
+        self.assertEqual(out[1:], [f'  Midna: check fix here, keep in {self.data}', f'  Midna: lucas.c00 c04 here, c05 in {self.data}'])
+        self.assertEqual((self.data / '.package-folder').read_text().strip(), str(self.pkg))   # (the AppImage's knows of it now)
+        back = self.elsewhere(self.data)
+        self.assertEqual(back[1:], [f'  Midna: check keep here, fix in {self.pkg}', f'  Midna: lucas.c00 c05 here, c04 in {self.pkg}'])
+
+    def test_a_move_in_one_only_and_a_mod_in_one_only(self):
+        self.put(self.pkg, '[mod."Midna"]\nlucas.c00 = "c04"\n[mod."Only Here"]\nmario.c01 = "off"\n')
+        (self.data / 'mods/Only Here').rmdir()
+        self.assertEqual(self.elsewhere(self.pkg)[1:], [f'  Midna: lucas.c00 c04 here, as it is in {self.data}'])
+
+    def test_the_same_says_nothing(self):
+        for d in (self.pkg, self.data):
+            self.put(d, '[mod."Midna"]\nlucas.c00 = "c04"\n', '00aa\tfix\tMidna\n')
+        self.assertEqual(self.elsewhere(self.pkg), [])
+
+    def test_no_other_folder_says_nothing(self):
+        (self.data / '.appimage-files').unlink()   # (not an AppImage's data folder)
+        self.put(self.pkg, '[mod."Midna"]\nlucas.c00 = "c04"\n')
+        self.assertEqual(self.elsewhere(self.pkg), [])
+        self.assertEqual(self.elsewhere(self.data), [])   # (the data folder knows of no package)

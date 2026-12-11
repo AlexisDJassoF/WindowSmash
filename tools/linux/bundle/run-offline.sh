@@ -9,4 +9,5 @@ unset SSBU_NET_RELAY SSBU_NET_HOST
 export SSBU_NET_MODE=launcher   # (this launcher's choice, not netplay.ini's: the menu's Network page starts on As launched)
 mkdir -p build
 echo "Starting the game offline (log: build/play.log)..."
-./ssbu dump/modules --status 30 "$@" 2>&1 | tee build/play.log
+elsewhere=$(mods_elsewhere)   # (the other folder of the game here, its mods set otherwise: said, and kept in the log)
+{ [ -z "$elsewhere" ] || printf '%s\n' "$elsewhere"; ./ssbu dump/modules --status 30 "$@"; } 2>&1 | tee build/play.log

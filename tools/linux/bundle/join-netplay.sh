@@ -16,4 +16,6 @@ echo
 echo "Starting the game, joining room \"$SSBU_NET_ROOM\" at $SSBU_NET_RELAY..."
 echo "In the game: Online > Local Wireless, then pick the host's room from the Rooms List."
 echo "The overlay (F2) shows whether the relay is reached and the ping to it."
-./ssbu dump/modules --status 30 > build/play.log 2>&1
+elsewhere=$(mods_elsewhere)   # (the other folder of the game here, its mods set otherwise: said, and kept in the log)
+[ -z "$elsewhere" ] || printf '%s\n' "$elsewhere"
+{ [ -z "$elsewhere" ] || printf '%s\n' "$elsewhere"; ./ssbu dump/modules --status 30; } > build/play.log 2>&1

@@ -16,14 +16,15 @@
 
 #include "mod_scan.h"
 
-#define NORMALIZE_VERSION 5   /* (raise it when a rule changes: the reports kept are made again; 2: game databases; 3: empty files, undeclared new textures, old-version .prc; 4: config.txt JSON fallback; 5: missing .numshexb with extra meshes) */
+#define NORMALIZE_VERSION 6   /* (raise it when a rule changes: the reports kept are made again; 2: game databases; 3: empty files, undeclared new textures, old-version .prc; 4: config.txt JSON fallback; 5: missing .numshexb with extra meshes; 6: a bank of its own always applied) */
 
 enum { NF_APPLIED, NF_FIXABLE, NF_WARNING };
 enum { NFIX_NONE, NFIX_RENAME, NFIX_REPLACE, NFIX_ADD, NFIX_HIDE };
 enum {
     NR_REGION = 1,     /* vc_<f>_c0X+us_en.nus3audio: ARCropolis' region suffix -> the path without it */
     NR_NO_SLOT,        /* vc_<f>.nus3audio in a mod of one color -> vc_<f>_c0X (else: every color's voice) */
-    NR_OWN_BANK,       /* a color's sound from the mod: its bank gets an ID of the mod's own */
+    NR_OWN_BANK,       /* a color's sound from the mod: its bank gets an ID of the mod's own - applied always
+                        * (mod-room-consistency: a voice on an ID other colors share hung a room's match loading) */
     NR_TRACKS,         /* the sounds (AUDIINDX) fewer than the bank's (TONE) */
     NR_DAMAGED,        /* a .nus3audio/.nus3bank that cannot be read */
     NR_ALL_COLORS,     /* a file of the fighter of no color: it changes every color */
@@ -72,9 +73,10 @@ int mod_verdict_set(const char *mods_root, uint64_t hash, int verdict, const cha
 int mod_report_get(const ModInfo *m, const char *root, uint64_t hash, ModReport *out);
 /* The player chose for the mod: its verdict kept, and its corrections written (FIX) or taken away. 1 done */
 int mod_normalize_decide(const ModInfo *m, const char *root, int verdict, char *err, size_t n);
-/* The corrections the loader applies to mod m (its verdict FIX): the fixable findings, the files it adds
- * at <dir>/<served>, made now if missing (the game's files through mod_game_file_hook). 1 there are some
- * (free with mod_report_free), 0 none: the mod loads as it is */
+/* The corrections the loader applies to mod m: its verdict FIX's fixable findings (or its room's plan), and
+ * always its banks of its own (NR_OWN_BANK, applied whatever the verdict or the host's plan), the files it
+ * adds at <dir>/<served>, made now if missing (the game's files through mod_game_file_hook). 1 there are
+ * some (free with mod_report_free), 0 none: the mod loads as it is */
 int mod_plan_get(const ModInfo *m, const char *root, uint64_t hash, ModReport *plan, char *dir, size_t n);
 /* A room's plan (openspec room-mod-normalization): the corrections a host plays mod m with, as the
  * manifest carries them - a line each, "<fix> <rule> <path> <served>" (served "-" for none), only for

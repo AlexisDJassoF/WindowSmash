@@ -96,6 +96,26 @@ class RoomTests(unittest.TestCase):
         self.assertIn('Mirror You play and see exactly what the host has.', out['mode'])
         self.assertTrue(any('Downloaded from the host' in t for _, t in out['lines']))
 
+    def test_a_copy_of_ones_own_that_differs_is_said(self):
+        # (openspec mod-room-consistency: Kit Bodega - Samus in three versions on three PCs)
+        kit = {'fighter/samus/model/body/c05/model.numdlb': b'kit' * 500, 'fighter/samus/model/gun/c05/model.nusktb': b'host gun' * 50}
+        self.host_mod('Kit Bodega', kit)
+        self.host_mod('Pikachu Ice', {SKIN: b'ice' * 2000})
+        for folder, files in (('Kit Bodega', {**kit, 'fighter/samus/model/gun/c05/model.nusktb': b'my gun' * 50,
+                                               'fighter/samus/model/gun/c05/model.numdlb': b'my extra mesh'}),
+                              ('Pikachu Ice', {SKIN: b'ice' * 2000})):
+            for path, data in files.items():
+                p = self.mine / folder / path
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+        out = self.run_room('w')
+        texts = dict((t.split(' - ')[0], t) for _, t in out['lines'])
+        kit_line = next(t for k, t in texts.items() if k.startswith('Kit Bodega'))
+        self.assertIn('your copy of it differs (1 file)', kit_line)          # (its gun: another content; its extra mesh not counted)
+        self.assertNotIn('differs', next(t for k, t in texts.items() if k.startswith('Pikachu Ice')))
+        self.assertIn("[mods] Kit Bodega: the host's copy differs from yours (1 file); the room plays the host's", out['log'])
+        self.assertNotIn("Pikachu Ice: the host's copy differs", out['log'])
+
     def test_play_without_them(self):
         self.skins()
         out = self.run_room('wb')   # (Back: as Play without them)

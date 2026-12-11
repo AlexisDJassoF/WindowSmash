@@ -132,19 +132,19 @@ class NormalizeTests(unittest.TestCase):
     def test_audio_only_gets_a_copy_of_the_games_bank_with_its_own_id(self):
         self.mod('Astolfo', {f'{VOICE}/vc_lucina_c01.nus3audio': audio(36), 'fighter/lucina/model/body/c01/model.numdlb': b'm'})
         (f,) = self.report()['Astolfo']
-        self.assertEqual(f[:5], (f'{VOICE}/vc_lucina_c01.nus3audio', OWN_BANK, FIXABLE, ADD, f'{VOICE}/vc_lucina_c01.nus3bank'))
+        self.assertEqual(f[:5], (f'{VOICE}/vc_lucina_c01.nus3audio', OWN_BANK, APPLIED, ADD, f'{VOICE}/vc_lucina_c01.nus3bank'))
         self.assertIn('ID 4118 is shared by 8 colors', f[5])
 
     def test_the_mods_bank_is_served_with_its_own_id(self):
         self.mod('aMiku', {f'{VOICE}/vc_lucina_c00.nus3audio': audio(36), f'{VOICE}/vc_lucina_c00.nus3bank': bank('vc_lucina', 4118, 36)})
         (f,) = self.report()['aMiku']
-        self.assertEqual(f[:5], (f'{VOICE}/vc_lucina_c00.nus3bank', OWN_BANK, FIXABLE, REPLACE, f'{VOICE}/vc_lucina_c00.nus3bank'))
+        self.assertEqual(f[:5], (f'{VOICE}/vc_lucina_c00.nus3bank', OWN_BANK, APPLIED, REPLACE, f'{VOICE}/vc_lucina_c00.nus3bank'))
 
     def test_region_suffix(self):
         self.mod('Garfield', {f'{VOICE}/vc_lucina_c04+us_en.nus3audio': audio(36)})
         got = self.rules(self.report()['Garfield'])
         self.assertEqual(got, [(f'{VOICE}/vc_lucina_c04+us_en.nus3audio', REGION, FIXABLE, RENAME, f'{VOICE}/vc_lucina_c04.nus3audio'),
-                               (f'{VOICE}/vc_lucina_c04+us_en.nus3audio', OWN_BANK, FIXABLE, ADD, f'{VOICE}/vc_lucina_c04.nus3bank')])
+                               (f'{VOICE}/vc_lucina_c04+us_en.nus3audio', OWN_BANK, APPLIED, ADD, f'{VOICE}/vc_lucina_c04.nus3bank')])
 
     def test_several_regions_us_en_wins(self):
         self.mod('Two', {f'{VOICE}/vc_lucina_c04+jp_ja.nus3audio': audio(36), f'{VOICE}/vc_lucina_c04+us_en.nus3audio': audio(36)})
@@ -169,7 +169,7 @@ class NormalizeTests(unittest.TestCase):
         self.mod('One color', {f'{VOICE}/vc_lucina.nus3audio': audio(36), 'fighter/lucina/model/body/c05/model.numdlb': b'm'})
         got = self.rules(self.report()['One color'])
         self.assertEqual(got[0], (f'{VOICE}/vc_lucina.nus3audio', NO_SLOT, FIXABLE, RENAME, f'{VOICE}/vc_lucina_c05.nus3audio'))
-        self.assertEqual(got[1][1:4], (OWN_BANK, FIXABLE, ADD))
+        self.assertEqual(got[1][1:4], (OWN_BANK, APPLIED, ADD))
         self.mod('Two colors', {f'{VOICE}/vc_lucina.nus3audio': audio(36), 'fighter/lucina/model/body/c05/model.numdlb': b'm',
                                 'fighter/lucina/model/body/c06/model.numdlb': b'm'})
         (f,) = self.report()['Two colors']
@@ -423,6 +423,65 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(self.load()[0], files)
         shutil.rmtree(self.dir / 'cache')   # (kept nothing: the same again)
         self.assertEqual(self.report(), first)
+
+    # ---- a bank of its own always (openspec mod-room-consistency) ----------------------------------
+    def lucas_room(self, base):
+        """Angel's room of 11-Dec: Skull Kid (Lucas c06) and Midna (Lucas c00 moved to c04), each with its
+        voice and no bank, in mods folder base; the game's eight Lucas voice banks one (4040)"""
+        for c in range(8):
+            self.put(self.game, f'{VOICE}/vc_lucas_c{c:02d}.nus3bank', bank('vc_lucas', 4040, 35))
+        for folder, c in (('Skull Kid', 6), ('Midna', 0)):
+            for path, data in {f'{VOICE}/vc_lucas_c{c:02d}.nus3audio': audio(35), f'fighter/lucas/model/body/c{c:02d}/model.numdlb': b'm'}.items():
+                self.put(base / folder, path, data)
+        (base / 'windowsmash.toml').write_text('[mod."Midna"]\nlucas.c00 = "c04"\n')
+
+    def load_from(self, base):
+        return {path: (mod, src, int(bank_id)) for k, _, v in (l.partition('=') for l in self.run_exe('--load', base, self.game).splitlines())
+                if k == 'load' for path, mod, src, bank_id in [v.split('|')]}
+
+    def assert_lucas_voices_apart(self, files):
+        skull, midna = files[f'{VOICE}/vc_lucas_c06.nus3bank'], files[f'{VOICE}/vc_lucas_c04.nus3bank']
+        self.assertEqual((skull[:2], midna[:2]), (('Skull Kid', 'normalized'), ('Midna', 'normalized')))
+        self.assertNotEqual(skull[2], midna[2])
+        self.assertTrue(all(12288 <= x[2] < 65536 for x in (skull, midna)))
+        self.assertEqual(files[f'{VOICE}/vc_lucas_c04.nus3audio'][0], 'Midna')   # (its voice at the color it moved to)
+        self.assertFalse([p for p in files if p.startswith(f'{VOICE}/vc_lucas_c00.')])   # (nothing left at c00)
+
+    def test_a_shared_bank_id_is_a_rule_always_applied(self):
+        self.lucas_room(self.mods)
+        found = self.report()
+        for key in ('Skull Kid', 'Midna'):
+            (f,) = found[key]
+            self.assertEqual(f[1:4], (OWN_BANK, APPLIED, ADD))
+        self.assertEqual(self.load()[1], [])   # (nothing to ask the player)
+
+    def test_leave_as_is_still_gets_banks_of_their_own(self):
+        self.lucas_room(self.mods)
+        self.decide('Skull Kid', 'keep')
+        self.decide('Midna', 'keep')
+        self.assert_lucas_voices_apart(self.load()[0])
+
+    def test_undecided_gets_banks_of_their_own(self):
+        self.lucas_room(self.mods)
+        self.assert_lucas_voices_apart(self.load()[0])
+
+    def test_a_rooms_mod_without_the_hosts_plan_gets_banks_of_their_own(self):
+        view = self.dir / 'mods_join' / 'Angel'   # (no .normalize in either folder: Angel never chose Fix)
+        self.lucas_room(view)
+        self.assert_lucas_voices_apart(self.load_from(view))
+
+    def test_an_old_hosts_plan_and_the_rule_give_one_bank(self):
+        view = self.dir / 'mods_join' / 'Angel'
+        self.lucas_room(view)
+        (view / 'Skull Kid' / '.normalize').write_text(f'{ADD} {OWN_BANK} {VOICE}/vc_lucas_c06.nus3audio {VOICE}/vc_lucas_c06.nus3bank\n')
+        out = self.run_exe('--load', view, self.game)
+        self.assertEqual(out.count(f'load={VOICE}/vc_lucas_c06.nus3bank|'), 1)
+        self.assert_lucas_voices_apart(self.load_from(view))
+
+    def test_a_voice_left_at_a_region_path_gets_no_bank(self):
+        # (undecided Garfield: its +us_en voice is not served at the color's path, so no bank is added there)
+        self.garfield()
+        self.assertNotIn(f'{VOICE}/vc_lucina_c04.nus3bank', self.load()[0])
 
 
 if __name__ == '__main__':

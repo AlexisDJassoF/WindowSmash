@@ -36,6 +36,7 @@ static int nqueue, norigins, reachable;
 static char cache[600], blobs[700], note[240], status_line[200];
 static char version_note[240];   /* (the host's WindowSmash and this one's: which is older; "" the same, or not known) */
 static int version_told;         /* (shown over the game once) */
+static int copy_differs[MANI_MODS];   /* (prepare_thread's: each manifest mod, the files the player's own copy of it has otherwise) */
 static volatile int pending, pending_lobby;
 static volatile uint32_t pending_host;
 static int failed_mods;
@@ -114,6 +115,7 @@ static void clear(void) {   /* (lock held) what the last host left */
     version_note[0] = 0, version_told = 0;
     prepared = 0;
     overwrites = hosted_with = 0;
+    memset(copy_differs, 0, sizeof copy_differs);
 }
 
 static void begin_room(uint32_t h, int is_lobby, int live) {
@@ -163,12 +165,18 @@ static void prepare_thread(void *unused) {
     ModList *l = calloc(1, sizeof *l);
     OwnFiles o = {NULL, 0};
     if (h) host_index_read(c, m.host_id, h);
+    static int differ[MANI_MODS];   /* (the player's own copy of each of the host's mods: files that are not the host's) */
+    memset(differ, 0, sizeof differ);
     if (l) {
         mod_scan(l, mods_root);
         o.n = mani_hash_all(l, hashes[0] ? hashes : NULL, &o.files);
+        mod_copies_differ(&m, l, &o, differ);
         mod_list_free(l);
         free(l);
     }
+    for (int i = 0; i < m.nmods; i++)
+        if (differ[i]) fprintf(stderr, "[mods] %s: the host's copy differs from yours (%d file%s); the room plays the host's\n", m.mods[i].name, differ[i],
+                               differ[i] == 1 ? "" : "s");
     if (h && r) mod_reconcile(&m, h, b, &o, r);
     int saved = h && h->nmods > 0, differs = saved && r && r->news + r->changed + r->moved + r->removed > 0, with = 0;
     if (differs) {   /* (the profile the rooms hosted here use: netplay.ini's) */
@@ -180,6 +188,7 @@ static void prepare_thread(void *unused) {
     }
     mod_lock(&lock);
     overwrites = differs, hosted_with = with;
+    memcpy(copy_differs, differ, sizeof copy_differs);
     index_ = h, rec = r, own = o;
     prepared = h && r ? 1 : -1;
     preparing = 0;
@@ -484,7 +493,11 @@ void mod_room_view(RoomView *v) {
             char w[160], sz[32];
             who(s, w, sizeof w);
             size_text(s->bytes - s->own_bytes, sz, sizeof sz);
-            const char *play = s->gameplay ? " - changes how the game plays" : "";
+            char play[120];
+            int differs = s->mani >= 0 && s->mani < MANI_MODS ? copy_differs[s->mani] : 0;
+            snprintf(play, sizeof play, "%s", s->gameplay ? " - changes how the game plays" : "");
+            if (differs && s->state != RS_REMOVED && s->state != RS_DROPPED)   /* (the same name, other files: which one plays is the host's) */
+                snprintf(play + strlen(play), sizeof play - strlen(play), " - your copy of it differs (%d file%s)", differs, differs == 1 ? "" : "s");
             switch (s->state) {
             case RS_NEW: line(v, s->gameplay ? '!' : '+', "%s - new (%s)%s", w, sz, play); break;
             case RS_CHANGED: line(v, s->gameplay ? '!' : '~', "%s - changed (%s)%s", w, sz, play); break;

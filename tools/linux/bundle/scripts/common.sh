@@ -206,3 +206,82 @@ go_online() {
     [ -n "$SSBU_NET_ROOM" ] && export SSBU_NET_ROOM
     echo "Online: lobby $SSBU_NET_RELAY${SSBU_NET_ROOM:+ (lobby code $SSBU_NET_ROOM)}, as $SSBU_NET_NAME. To play offline: bash run-offline.sh"
 }
+
+# ---- the mods' settings of the other folder of the game on this PC (openspec mod-room-consistency) ----
+# The AppImage's data folder (${WINDOWSMASH_HOME:-~/.local/share/WindowSmash}) and an ssbu-linux folder
+# each have their own mods/windowsmash.toml (the colors moved or left out) and cache/mods/verdicts.txt (the
+# normalizer's choices): a room hosted from one is not the one hosted from the other. Where they differ for
+# a mod both have, it is said; nothing is changed. The ssbu-linux folder the AppImage's knows of: the one its
+# launchers last started from, or --import's (.package-folder there).
+
+# The AppImage's data folder, from an ssbu-linux folder
+appimage_data_folder() {
+    printf '%s\n' "${WINDOWSMASH_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/WindowSmash}"
+}
+
+# The other folder of the game here, "" none: from the AppImage's data folder (.appimage-files in it) the
+# ssbu-linux folder it knows of; from an ssbu-linux folder the AppImage's data folder (told of this one)
+other_game_folder() {
+    local other
+    if [ -f .appimage-files ]; then
+        [ -f .package-folder ] && IFS= read -r other < .package-folder
+    else
+        other=$(appimage_data_folder)
+        [ -f "$other/.appimage-files" ] || other=
+        [ -n "$other" ] && [ -w "$other" ] && printf '%s\n' "$PWD" > "$other/.package-folder" 2>/dev/null
+    fi
+    [ -n "$other" ] && [ -d "$other/mods" ] && [ "$(readlink -f "$other")" != "$(readlink -f "$PWD")" ] && printf '%s\n' "$other"
+}
+
+# A folder's settings of its mods, "<mod>\t<what>\t<value>" a line: <fighter>.c0X = c0Y|off from
+# windowsmash.toml (not its names), and "check" = fix|keep from verdicts.txt (a mod's last line)
+mods_settings() {
+    local d=$1
+    [ -f "$d/mods/windowsmash.toml" ] && awk '
+        /^\[mod\."/ { m = $0; sub(/^\[mod\."/, "", m); sub(/"\][ \t\r]*$/, "", m); gsub(/\\"/, "\"", m); next }
+        /^\[/ { m = ""; next }
+        m != "" && /^[ \t]*[A-Za-z0-9_]+\.c[0-9][0-9][ \t]*=/ {
+            k = $0; sub(/[ \t]*=.*/, "", k); gsub(/[ \t]/, "", k)
+            v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t\r]*(#.*)?$/, "", v); gsub(/"/, "", v)
+            print m "\t" k "\t" v
+        }' "$d/mods/windowsmash.toml"
+    [ -f "$d/cache/mods/verdicts.txt" ] && awk -F'\t' '!/^#/ && NF >= 3 { sub(/\r$/, "", $3); print $3 "\tcheck\t" $2 }' "$d/cache/mods/verdicts.txt"
+}
+
+# The enabled mods of a folder (mods/'s folders not starting with "."), a line each
+mods_enabled() {
+    local f
+    for f in "$1"/mods/*/; do
+        [ -d "$f" ] || continue
+        f=${f%/}
+        printf '%s\n' "${f##*/}"
+    done
+}
+
+# The mods both folders have, set differently: "  <mod>: <what> <here> here, <there> in <other>" a line,
+# headed by one line; nothing when they agree or there is no other folder
+mods_elsewhere() {
+    local other
+    other=$(other_game_folder) || return 0
+    [ -n "$other" ] || return 0
+    local lines
+    lines=$({
+        mods_settings . | sed 's/^/H\t/'
+        mods_settings "$other" | sed 's/^/O\t/'
+        LC_ALL=C comm -12 <(mods_enabled . | LC_ALL=C sort) <(mods_enabled "$other" | LC_ALL=C sort) | sed 's/^/B\t/'
+    } | awk -F'\t' -v other="$other" '
+        $1 == "B" { both[$2] = 1; next }
+        { k = $2 SUBSEP $3; if ($1 == "H") h[k] = $4; else o[k] = $4; keys[k] = 1 }
+        END {
+            for (k in keys) {
+                split(k, p, SUBSEP)
+                if (!(p[1] in both)) continue
+                a = (k in h) ? h[k] : (p[2] == "check" ? "not chosen" : "as it is")
+                b = (k in o) ? o[k] : (p[2] == "check" ? "not chosen" : "as it is")
+                if (a != b) printf "  %s: %s %s here, %s in %s\n", p[1], p[2], a, b, other
+            }
+        }' | sort)
+    [ -n "$lines" ] || return 0
+    echo "Mods set otherwise in $other (this start uses this folder's; nothing was changed):"
+    printf '%s\n' "$lines"
+}

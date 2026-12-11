@@ -123,11 +123,50 @@ static struct {
 static const char *volatile ring_mod[RING], *volatile ring_path[RING];
 static volatile unsigned ring_head;
 
+static size_t put(char *b, size_t at, size_t cap, const char *s);
+static volatile unsigned model_reads;   /* (mod files under fighter/.../model/ read: a battle's load, mod_recovery_battle) */
+
 void mod_recovery_read_file(const char *mod, const char *path) {
     unsigned h = ring_head;
     if (h && ring_path[(h - 1) % RING] == path) return;   /* (the same file read on: once) */
     ring_mod[h % RING] = mod, ring_path[h % RING] = path;
     ring_head = h + 1;
+    if (path && !strncmp(path, "fighter/", 8) && strstr(path, "/model/")) model_reads = model_reads + 1;
+}
+
+void mod_recovery_last_reads(char *out, unsigned n) {
+    if (!n) return;
+    out[0] = 0;
+    size_t o = 0;
+    unsigned h = ring_head, from = h > RING ? h - RING : 0;
+    for (unsigned i = from; i < h; i++) {
+        const char *m = ring_mod[i % RING], *p = ring_path[i % RING];
+        if (!m || !p) continue;
+        if (o) o = put(out, o, n, "; ");
+        o = put(out, o, n, m);
+        o = put(out, o, n, ": ");
+        o = put(out, o, n, p);
+    }
+}
+
+static struct { unsigned reads; int armed, at, said; uint64_t compute, base; } battle;
+
+int mod_recovery_battle(int s, uint64_t compute) {
+    unsigned r = model_reads;
+    if (!S.on || !S.running) { battle.reads = r, battle.armed = 0; return 0; }   /* (start-up's reads: not a battle's) */
+    if (r != battle.reads) {   /* (a fighter's models being read: a load, from now) */
+        battle.reads = r, battle.armed = 1, battle.at = s, battle.compute = battle.base = compute, battle.said = 0;
+        return 0;
+    }
+    if (!battle.armed) return 0;
+    if (compute != battle.compute) {   /* (the loading screen launches a few hundred too: only a battle's thousands disarm it) */
+        battle.compute = compute, battle.at = s;
+        if (compute - battle.base >= REC_BATTLE_RUNS) battle.armed = 0;
+        return 0;
+    }
+    if (battle.said || s - battle.at < REC_BATTLE_STUCK_S) return 0;
+    battle.said = 1;
+    return 1;
 }
 
 /* (no allocation, no stdio: a fault handler's too) */
@@ -375,6 +414,14 @@ int mod_recovery_session(const ModArcFile *files, int n) {
         return 0;
     }
     return 1;
+}
+
+void mod_recovery_battle_frames(int presenting_for_s, uint64_t compute) {
+    if (!mod_recovery_battle(presenting_for_s, compute)) return;
+    char last[2048];
+    mod_recovery_last_reads(last, sizeof last);
+    fprintf(stderr, "[mods] the battle has been loading for %d s; last mod files asked for: %s\n", REC_BATTLE_STUCK_S, last[0] ? last : "none");
+    fflush(stderr);
 }
 
 void mod_recovery_frames(int presenting_for_s, uint64_t textures) {

@@ -627,6 +627,35 @@ class ModArcTests(unittest.TestCase):
         self.assertEqual([value(out, i) for i in (0, 1)], [42.0, 42.0])
         self.assertEqual([value(out, i) for i in (12, 13)], [value(game, 12), value(game, 13)])
 
+    def test_a_skin_moved_onto_a_base_color_keeps_its_directorys_paths(self):
+        # (Kit Bodega moved from Samus c05 onto c00: the battle never loaded) c00 is the source of the files
+        # every color shares (model.numshb...): a path of its own is kept for those. Its model.numdlb and
+        # texture are its own, which no other path names: the directory's children must name their own path
+        body = 'fighter/samus/model/body/c{:02d}/'
+        if not self.arc.locate(body.format(0) + 'model.numdlb'):
+            self.skipTest('no Samus in this data.arc')
+        files = {n: os.urandom(600) for n in ('model.numdlb', 'model.numshb', 'model.nusktb', 'model.numatb', 'model.nuhlpb',
+                                               'model.numshexb', 'met_samus_001_col.nutexb')}
+        for n, data in files.items():
+            self.put('Kit', body.format(5) + n, data)
+        (self.mods / 'windowsmash.toml').write_text('[mod."Kit"]\nsamus.c05 = "c00"\n')
+        check, log = self.build(SSBU_MODS_REPAIR='0')
+        for n, data in files.items():
+            self.assertEqual(check.get(body.format(0) + n), data, n)
+        self.assertEqual(check.get(body.format(1) + 'model.numshb'), self.arc.get(body.format(1) + 'model.numshb'))
+        from arc import hash40
+        off, size, count = check.tab['dirs']
+        d = next(d for d in range(count) if struct.unpack_from('<Q', check.t, off + d * size)[0] & ((1 << 40) - 1) == hash40('fighter/samus/c00'))
+        start, n = struct.unpack_from('<2I', check.t, off + d * size + 0x20)
+        dummies = [k for k in range(n) if check._entry('paths', check._entry('infos', start + k, '<4I')[0], '<Q')[0] >> 32 & 0xFF == 0xFF]
+        self.assertEqual(dummies, [], log)
+        # fighter/szerosuit/cmn names Samus c00's body too: each path names fighter/samus/c00's child, the
+        # directory Samus's battle loads, not Zero Suit Samus's
+        from mod_sound_census import lookup
+        for name in files:
+            ii = check._entry('paths', lookup(check, body.format(0) + name), '<Q')[0] >> 40
+            self.assertEqual(check._entry('info_indices', ii, '<2I')[0], d, name)
+
     def test_own_file_not_at_its_slot_is_replaced_where_it_is(self):
         # Wii Fit c01 keeps 407 of its own files (load type 1) at a FileData that is not start + k, its
         # voice among them; they were skipped ("load type 1; skipped"), now replaced in place

@@ -354,7 +354,9 @@ class ModMenuTests(unittest.TestCase):
         return b'NUS3' + struct.pack('<I', len(body)) + body
 
     def voice(self, folder, fighter, color):
-        p = self.mods / folder / f'sound/bank/fighter_voice/vc_{fighter}_c{color:02d}.nus3audio'
+        # (with ARCropolis' region suffix: a fix to choose. A voice alone is not one any more - its bank of
+        # its own is applied always, openspec mod-room-consistency)
+        p = self.mods / folder / f'sound/bank/fighter_voice/vc_{fighter}_c{color:02d}+us_en.nus3audio'
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(self.sounds())
         self.skin(folder, fighter=fighter, color=color)
@@ -373,7 +375,7 @@ class ModMenuTests(unittest.TestCase):
         self.assertEqual((out['normalize'], out['dialog']), ('1', '3 0'))
         self.assertEqual((out['level'], out['sel']), ('1', 'A Astolfo'))   # (its page under the question)
         q = out['question']
-        self.assertTrue(q.startswith('Check a mod | A Astolfo (Lucina) loads better with fixes: a sound bank of its own.'), q)
+        self.assertTrue(q.startswith('Check a mod | A Astolfo (Lucina) loads better with fixes: region suffix (+us_en...).'), q)
         self.assertTrue(q.endswith(' | Fix|Disable|Leave as is'), q)
         out = self.check('a')   # Fix A: B's question
         self.assertEqual((out['dialog'], out['sel']), ('3 0', 'B Clark'))
@@ -384,9 +386,9 @@ class ModMenuTests(unittest.TestCase):
         out = self.check()
         self.assertEqual((out['normalize'], out['dialog']), ('0', '0 0'))   # (nothing asked again)
         self.assertEqual(sorted(p.relative_to(self.mods).as_posix() for p in self.mods.rglob('*') if p.is_file()),
-                         sorted(['A Astolfo/sound/bank/fighter_voice/vc_lucina_c01.nus3audio', f'A Astolfo/{SKIN.replace("palutena", "lucina").replace("c03", "c01")}/model.numdlb',
+                         sorted(['A Astolfo/sound/bank/fighter_voice/vc_lucina_c01+us_en.nus3audio', f'A Astolfo/{SKIN.replace("palutena", "lucina").replace("c03", "c01")}/model.numdlb',
                                  'A Astolfo/ui/replace/chara/chara_3/chara_3_lucina_01.bntx',
-                                 'B Clark/sound/bank/fighter_voice/vc_mario_c06.nus3audio', 'B Clark/fighter/mario/model/body/c06/model.numdlb',
+                                 'B Clark/sound/bank/fighter_voice/vc_mario_c06+us_en.nus3audio', 'B Clark/fighter/mario/model/body/c06/model.numdlb',
                                  'B Clark/ui/replace/chara/chara_3/chara_3_mario_06.bntx']))   # (mods/ as it was)
 
     def test_back_leaves_it_this_once_and_marks_the_tile(self):
@@ -452,7 +454,7 @@ class ModMenuTests(unittest.TestCase):
         out = self.check('a')   # fixed
         detail = out['rows'][-2]
         self.assertIn('-Check: fixed (1 fix; the fixed files in cache/mods)', detail)
-        self.assertIn('a copy of the game\'s bank served with an ID of the mod\'s own', detail)
+        self.assertIn('the region suffix +us_en is ARCropolis\'; served as sound/bank/fighter_voice/vc_lucina_c01.nus3audio', detail)
         self.assertIn('View=Check', detail)
         self.assertEqual(self.check('v')['dialog'], '0 0')   # (the grid: no mod selected)
         out = self.check('Tlucina;v')

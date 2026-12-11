@@ -25,7 +25,9 @@
 #        WindowSmash.AppImage --import <ssbu-linux folder>
 #                                                from another folder of the game on this PC: its settings
 #                                                (display.ini, controllers.ini, netplay.ini - the ones here
-#                                                kept as *.before-import) and its compiled shaders
+#                                                kept as *.before-import), its mods (the folders missing
+#                                                here; windowsmash.toml and the normalizer's verdicts, the
+#                                                ones here kept as *.before-import) and its compiled shaders
 #                                                (dump/shadercache, dump/spirvcache: copied where missing)
 #        WindowSmash.AppImage --import-shaders <ssbu-linux folder>   the shaders only
 #
@@ -235,6 +237,31 @@ import_settings() {
         say "Note: its display.ini uses DXVK - the visual fixes are in the Vulkan renderer (menu: Display > Renderer)"
 }
 
+# The mods of that folder (openspec mod-room-consistency): each mod folder this one does not have, whole
+# (one it has is left as it is: two versions of a mod are not mixed), and the settings that go with them -
+# mods/windowsmash.toml (colors moved, left out, named) and cache/mods/verdicts.txt (the normalizer's
+# choices) - the ones here kept as *.before-import when they differ. That folder is the one the launchers
+# compare this one's mods with from now on (.package-folder).
+import_mods() {
+    local from="${1%/}" d name n=0 kept=0 f
+    printf '%s\n' "$from" > .package-folder
+    [ -d "$from/mods" ] || { say "No mods/ in $from"; return 0; }
+    mkdir -p mods cache/mods
+    for d in "$from"/mods/*/ "$from"/mods/.[!.]*/; do
+        [ -d "$d" ] || continue
+        d=${d%/}
+        name=${d##*/}
+        if [ -e "mods/$name" ]; then kept=$((kept + 1)); continue; fi
+        cp -a "$d" "mods/$name" && n=$((n + 1))
+    done
+    say "$n mods copied from $from/mods ($kept already here, left as they are)"
+    for f in mods/windowsmash.toml cache/mods/verdicts.txt; do
+        [ -f "$from/$f" ] || continue
+        if [ -f "$f" ] && ! cmp -s "$from/$f" "$f"; then cp -p "$f" "$f.before-import"; fi
+        cp -p "$from/$f" "$f" && say "$f copied from $from"
+    done
+}
+
 where() {
     say "Data folder: $DATA"
     say "  mods:      $DATA/mods/        (a mod per folder, as in ARCropolis)"
@@ -271,6 +298,7 @@ case "${1:-}" in
     from=$(readlink -f "$2")
     prepare
     import_settings "$from"
+    import_mods "$from"
     [ -d "$from/dump/shadercache" ] && import_shaders "$from"
     exit 0 ;;
 --import-shaders)
@@ -283,7 +311,7 @@ case "${1:-}" in
 --unlock) launcher=unlock-all-fighters.sh; shift ;;
 --deps) launcher=install-deps.sh; shift ;;
 --online) shift ;;
--h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+-h|--help) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 case "$launcher" in
 run.sh|run-offline.sh|run-lan.sh|host-netplay.sh|join-netplay.sh)

@@ -19,6 +19,7 @@ On the PC that runs it, everything it writes goes to the data folder,
 ${XDG_DATA_HOME:-~/.local/share}/WindowSmash (WINDOWSMASH_HOME another): save/, mods/, cache/, the
 settings and build/play.log - see AppRun. `WindowSmash.AppImage --data` says where."""
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -117,6 +118,39 @@ def default_display_ini():
     return text.replace("\nrenderer = dxvk\n", "\nrenderer = vulkan\n")
 
 
+# common.sh's lines naming the game's data (package_linux.py fills them in for the PC it was made on)
+ROMFS_BLOCK = re.compile(r"^ROMFS_KIND=.*?^ROMFS_MAP=[^\n]*$", re.S | re.M)
+
+
+def refresh_play_folder(game, folder):
+    """The launchers (*.sh) and scripts/ of the ssbu-linux folder the AppImage is written beside - the one
+    played from with run.sh - made this AppImage's, so that one is not left with older ones (openspec
+    mod-room-consistency: its common.sh was three weeks behind the AppImage's). Its own lines naming the
+    game's data (ROMFS_*) are kept; nothing else of it (mods, save, settings) is touched. A folder that is
+    not a package (no scripts/common.sh): left alone. The files changed, as relative paths."""
+    if not os.path.isfile(os.path.join(folder, "scripts", "common.sh")):
+        return []
+    rels = [f for f in sorted(os.listdir(game)) if f.endswith(".sh") and os.path.isfile(os.path.join(game, f))]
+    rels += ["scripts/" + f for f in sorted(os.listdir(os.path.join(game, "scripts")))]
+    changed = []
+    for rel in rels:
+        src, dst = os.path.join(game, rel), os.path.join(folder, rel)
+        text = open(src, encoding="utf-8").read()
+        old = open(dst, encoding="utf-8").read() if os.path.isfile(dst) else None
+        if rel == "scripts/common.sh" and old is not None:
+            mine = ROMFS_BLOCK.search(old)
+            if mine:
+                text = ROMFS_BLOCK.sub(lambda _m: mine.group(0), text, count=1)
+        if text == old:
+            continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.chmod(dst, 0o755 if "/" not in rel else 0o644)
+        changed.append(rel)
+    return changed
+
+
 def how(rel):
     if rel in KEEP:
         return "keep"
@@ -176,6 +210,9 @@ def main():
         shutil.copyfileobj(i, o, 16 << 20)
     os.chmod(out + ".partial", 0o755)
     os.replace(out + ".partial", out)   # (the old one replaced)
+    refreshed = refresh_play_folder(game, OUT)
+    if refreshed:
+        print(f"{OUT}: its launchers made this AppImage's ({', '.join(refreshed)})")
     shutil.rmtree(STAGE)                # (and what it was made in, cleaned)
     print(f"{out}: {os.path.getsize(out) / 2**30:.2f} GB")
     print("On another PC: copy it, then  chmod +x WindowSmash-x86_64.AppImage && ./WindowSmash-x86_64.AppImage --install")

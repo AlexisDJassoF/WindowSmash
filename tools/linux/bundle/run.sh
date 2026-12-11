@@ -10,4 +10,5 @@ check_libraries || exit 1
 go_online
 mkdir -p build
 echo "Starting the game (log: build/play.log)..."
-./ssbu dump/modules --status 30 "$@" 2>&1 | tee build/play.log
+elsewhere=$(mods_elsewhere)   # (the other folder of the game here, its mods set otherwise: said, and kept in the log)
+{ [ -z "$elsewhere" ] || printf '%s\n' "$elsewhere"; ./ssbu dump/modules --status 30 "$@"; } 2>&1 | tee build/play.log

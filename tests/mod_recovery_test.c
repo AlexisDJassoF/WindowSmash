@@ -8,6 +8,8 @@
  *                   file <mod> <path>        the game read that mod file
  *                   running | end            20 s of frames | a normal close
  *                   frames <s> <textures>    frames for s seconds, textures made (prints "progress=<0|1 running|2 stuck>")
+ *                   battle <s> <compute>     a second of frames, compute launches so far (prints "battle=<0|1 stuck>",
+ *                                            and "reads=<mod_recovery_last_reads>" when 1)
  *                   crash | fatal | frozen   it failed so (the process then ends, as a crash's would)
  *                   good                     prints last_good.txt's mods ("good=a,b") */
 #include <stdio.h>
@@ -49,6 +51,15 @@ int main(int argc, char **argv) {
             i += 2;
         } else if (!strcmp(s, "running")) mod_recovery_running(dir);
         else if (!strcmp(s, "end")) mod_recovery_end(dir);
+        else if (!strcmp(s, "battle") && i + 2 < argc) {
+            int sec = atoi(argv[++i]), got = mod_recovery_battle(sec, strtoull(argv[++i], NULL, 10));
+            printf("battle=%d\n", got);
+            if (got) {
+                char last[2048];
+                mod_recovery_last_reads(last, sizeof last);
+                printf("reads=%s\n", last);
+            }
+        }
         else if (!strcmp(s, "frames") && i + 2 < argc) {
             int sec = atoi(argv[++i]);
             printf("progress=%d\n", mod_recovery_progress(dir, sec, strtoull(argv[++i], NULL, 10)));

@@ -601,6 +601,31 @@ static int same_files(const HostIndex *h, const HostMod *o, const Manifest *m, c
     return 1;
 }
 
+int mod_copies_differ(const Manifest *m, const ModList *l, const OwnFiles *own, int *differ) {
+    int mods = 0;
+    for (int i = 0; i < m->nmods; i++) {
+        const ManiMod *x = &m->mods[i];
+        differ[i] = 0;
+        const ModInfo *mine = NULL;
+        for (int k = 0; k < l->n && !mine; k++) if (!strcmp(l->mods[k].key, x->name)) mine = &l->mods[k];
+        if (!mine || !own) continue;
+        char prefix[800];
+        int pn = snprintf(prefix, sizeof prefix, "%s/%s/", l->root, mine->dir);
+        if (pn <= 0 || (size_t)pn >= sizeof prefix) continue;
+        for (int f = x->first; f < x->first + x->nfiles; f++) {
+            const ManiFile *h = &m->files[f];
+            int same = 0;
+            for (int o = 0; o < own->n && !same; o++) {
+                const ManiFile *y = &own->files[o];
+                if (y->src && !strncmp(y->src, prefix, (size_t)pn) && !strcmp(y->path, h->path)) same = y->size == h->size && !memcmp(y->sha, h->sha, 32) ? 1 : -1;
+            }
+            differ[i] += same != 1;
+        }
+        mods += differ[i] > 0;
+    }
+    return mods;
+}
+
 void mod_reconcile(const Manifest *m, const HostIndex *old, const char *blobs, const OwnFiles *own, Reconcile *r) {
     memset(r, 0, sizeof *r);
     char *matched = calloc((size_t)(old->nmods ? old->nmods : 1), 1);
